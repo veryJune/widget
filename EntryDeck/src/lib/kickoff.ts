@@ -1,6 +1,7 @@
 // 기획 시작 프롬프트 (PLAN 3-8 · prompts/kickoff.md) — 앱은 글자만 조립하므로 비용 없음
 import type { Contest } from '../types';
 import { ddayOf, formatKst, kstDate } from './dates';
+import { missingFields, type AField } from './analysis';
 
 export interface KickoffConditions {
   people: string;
@@ -46,20 +47,30 @@ const NEED = '확인 필요';
 
 export function buildKickoff(c: Contest, o: KickoffOptions, now: Date | number = Date.now()): string {
   const s = c.sheet;
+  const a = c.analysis;
   const d = ddayOf(c.deadline_at, now);
-  const unknown: string[] = ['주관', '주제 · 과제', '접수 시작', '제출 방법', '규격', '파일명 규칙', '심사 기준 · 배점'];
-  if (!c.deadline_time_known) unknown.unshift('마감 시각(23:59로 가정)');
-  if (!c.announce_at) unknown.push('발표 일정');
-  if (!s?.target) unknown.push('응모 자격');
+  // 공고 분석이 있으면 그 값을, 없으면 '확인 필요'
+  const av = (f: AField | undefined) => (f && f.status === 'found' ? f.value : '');
+  const unknown: string[] = [];
+  if (!c.deadline_time_known) unknown.push('마감 시각(23:59로 가정)');
+  if (a) {
+    const m = missingFields(a);
+    unknown.push(...m.unreadable.map((x) => `${x}(읽기 실패)`), ...m.notInNotice.map((x) => `${x}(공고에 없음)`));
+  } else {
+    unknown.push('주관', '주제 · 과제', '접수 시작', '제출 방법', '규격', '파일명 규칙', '심사 기준 · 배점');
+    if (!c.announce_at) unknown.push('발표 일정');
+    if (!s?.target) unknown.push('응모 자격');
+  }
 
   const deadline = c.deadline_at ? `${formatKst(c.deadline_at)} KST${d !== null ? ` (${d >= 0 ? `D-${d}` : `${-d}일 지남`})` : ''}` : NEED;
   const announce = c.announce_at ? `${formatKst(c.announce_at)}${c.announce_method ? ` (${c.announce_method})` : ''}` : NEED;
   const official = c.official_url || (c.url ? `${c.url} (주최 원문 링크 확인 필요)` : NEED);
-  const ai = s?.ai.label ? `${s.ai.label}${s.ai.text ? ` — ${s.ai.text}` : ''}` : s ? '언급 없음 (원문 확인 필요)' : NEED;
+  const ai = a && a.ai_rule.status === 'found' ? `${a.ai_rule.value}${a.ai_rule.quote ? ` — "${a.ai_rule.quote}"` : ''}` : s?.ai.label ? `${s.ai.label}${s.ai.text ? ` — ${s.ai.text}` : ''}` : s ? '언급 없음 (원문 확인 필요)' : NEED;
   const people = o.conditions.people || '1인';
 
   const clauses: string[] = [];
-  if (o.include.clauses && s) {
+  if (o.include.clauses && a?.clauses.length) for (const x of a.clauses) clauses.push(`${x.topic}: "${x.quote}"`);
+  else if (o.include.clauses && s) {
     if (s.copyright.text) clauses.push(`저작권: ${s.copyright.text}`);
     if (s.ai.text) clauses.push(`AI: ${s.ai.text}`);
   }
@@ -72,19 +83,31 @@ export function buildKickoff(c: Contest, o: KickoffOptions, now: Date | number =
   lines.push('<contest>');
   lines.push(`오늘: ${kstDate(now)}`);
   lines.push(`공모전명: ${c.title || NEED}`);
-  lines.push(`주최 / 주관: ${c.host || NEED} / ${NEED}`);
+  lines.push(`주최 / 주관: ${c.host || NEED} / ${av(a?.organizer) || (a ? '없음' : NEED)}`);
   lines.push(`공식 링크: ${official}`);
   if (c.url && c.official_url) lines.push(`정보 페이지: ${c.url}`);
   lines.push(`첨부: ${o.attachment.trim() || '없음'}`);
   lines.push(`분야: ${c.field || s?.field || NEED}`);
-  lines.push(`응모 자격: ${s?.target || NEED}`);
-  lines.push(`접수 마감: ${deadline}`);
+  if (a) lines.push(`주제 · 과제: ${av(a.theme) || NEED}`);
+  lines.push(`응모 자격: ${av(a?.eligibility) || s?.target || NEED}`);
+  lines.push(av(a?.apply_start) ? `접수: ${av(a?.apply_start)} ~ ${deadline}` : `접수 마감: ${deadline}`);
   lines.push(`발표: ${announce}`);
   lines.push(`시상: ${c.prize || NEED}`);
+  if (a) {
+    lines.push(`제출 방법: ${av(a.submit_method) || NEED}`);
+    lines.push(`규격: ${a.specs.length ? a.specs.map((x) => `${x.item} ${x.value}(${x.required ? '필수' : '권장'})`).join(' / ') : NEED}`);
+    lines.push(`파일명 규칙: ${av(a.filename_rule) || '공고에 없음'}`);
+    if (a.documents.length) lines.push(`제출 서류: ${a.documents.map((x) => x.item).join(', ')}`);
+    lines.push(`심사 기준 · 배점: ${a.judging.length ? a.judging.map((x) => `${x.item}${x.points ? ` ${x.points}` : ''}`).join(' / ') : NEED}`);
+  }
   lines.push(`생성형 AI 규정: ${ai}`);
-  if (clauses.length) lines.push(`확인할 조항 (레이더가 뽑은 문장 — 원문 대조 필요): ${clauses.join(' / ')}`);
-  lines.push(`원문 확인 필요: ${unknown.join(', ')}`);
-  if (o.include.summary && s?.summary) {
+  if (clauses.length) lines.push(`확인할 조항 원문${a?.clauses.length ? '' : ' (레이더가 뽑은 문장 — 원문 대조 필요)'}: ${clauses.join(' / ')}`);
+  if (a?.questions.length) lines.push(`주최에 물어볼 것: ${a.questions.join(' / ')}`);
+  if (unknown.length) lines.push(`원문 확인 필요: ${unknown.join(', ')}`);
+  if (o.include.summary && a?.summary) {
+    lines.push('');
+    lines.push(`공고 요약: ${a.summary}`);
+  } else if (o.include.summary && s?.summary) {
     lines.push('');
     lines.push('레이더 요약 (공고 원문 확인 전 참고용):');
     lines.push(s.summary.replace(/\s*○\s*/g, '\n○ ').trim());

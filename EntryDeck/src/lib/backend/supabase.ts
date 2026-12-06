@@ -7,7 +7,7 @@ import { normalizeContest } from '../contest';
 const CONTEST_COLUMNS = [
   'id', 'title', 'host', 'alcon_id', 'source', 'url', 'official_url', 'field', 'stage', 'outcome',
   'deadline_at', 'deadline_time_known', 'announce_at', 'announce_method', 'announce_url', 'prize', 'next_action', 'next_due', 'progress',
-  'memo', 'checklist', 'links', 'receipt', 'sheet', 'status_changed_at', 'touched_at', 'created_at', 'updated_at', 'deleted_at',
+  'memo', 'checklist', 'links', 'receipt', 'notice_text', 'analysis', 'sheet', 'status_changed_at', 'touched_at', 'created_at', 'updated_at', 'deleted_at',
 ] as const;
 
 function check<T>(res: { data: T; error: { message: string } | null }): T {

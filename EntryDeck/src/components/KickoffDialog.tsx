@@ -2,6 +2,7 @@
 import { useEffect, useMemo, useState } from 'react';
 import { Check, Copy, Download, ExternalLink, MessageSquare } from 'lucide-react';
 import { DESKTOP_LINK_LIMIT, FRAMES, buildFollowup, buildKickoff, desktopLink, loadKickoffOptions, saveKickoffOptions, type KickoffConditions, type KickoffOptions } from '../lib/kickoff';
+import { copyText } from '../lib/clipboard';
 import { useStore } from '../store';
 import { LinkAdd, LinkList } from './DetailSections';
 import { Button, Field, Modal, inputCls, textareaCls } from './ui';
@@ -14,24 +15,6 @@ const COND_FIELDS: { key: keyof KickoffConditions; label: string }[] = [
   { key: 'shoot', label: '촬영' },
   { key: 'look', label: '선호 룩' },
 ];
-
-async function copyText(text: string): Promise<boolean> {
-  try {
-    await navigator.clipboard.writeText(text);
-    return true;
-  } catch {
-    // 오래된 사파리 등 — 숨은 textarea로 한 번 더
-    const ta = document.createElement('textarea');
-    ta.value = text;
-    ta.style.position = 'fixed';
-    ta.style.opacity = '0';
-    document.body.appendChild(ta);
-    ta.select();
-    const ok = document.execCommand('copy');
-    ta.remove();
-    return ok;
-  }
-}
 
 export function KickoffDialog() {
   const id = useStore((s) => s.kickoffId);

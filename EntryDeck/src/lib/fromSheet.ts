@@ -54,6 +54,8 @@ export function contestFromSheet(item: RadarItem, now = new Date()): Contest {
     checklist: [],
     links: [],
     receipt: '',
+    notice_text: '',
+    analysis: null,
     sheet,
     status_changed_at: at,
     touched_at: at,

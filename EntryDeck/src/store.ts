@@ -1,6 +1,6 @@
 // 모든 상태와 동작 — 화면은 여기만 부름
 import { create } from 'zustand';
-import type { Contest, ContestEvent, EventKind, Outcome, RadarItem, RadarStatus, Stage } from './types';
+import type { Contest, ContestEvent, EventKind, Outcome, RadarItem, RadarStatus, Source, Stage } from './types';
 import { backend, type Session } from './lib/backend';
 import { planImport } from './lib/fromSheet';
 import { sheetApi, type SearchFilter } from './lib/sheetApi';
@@ -39,6 +39,8 @@ interface State {
   sheet: SheetState;
   /** 기획 시작 창을 연 공모전 */
   kickoffId: string | null;
+  /** 공고 분석 창을 연 공모전 */
+  analyzeId: string | null;
 
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<void>;
@@ -48,9 +50,10 @@ interface State {
   select(id: string | null): void;
   toast(text: string, tone?: Toast['tone'], action?: Toast['action']): void;
   openKickoff(id: string | null): void;
+  openAnalyze(id: string | null): void;
   dismissToast(id: string): void;
 
-  addManual(input: { title: string; url?: string; deadline_at?: string | null }): Contest;
+  addManual(input: { title: string; url?: string; deadline_at?: string | null; notice_text?: string; source?: Source }): Contest;
   update(id: string, patch: Partial<Contest>, log?: string): void;
   moveStage(id: string, stage: Stage, extra?: MoveExtra): void;
   remove(id: string): void;
@@ -140,6 +143,7 @@ export const useStore = create<State>((set, get) => {
     saveState: 'saved',
     toasts: [],
     kickoffId: null,
+    analyzeId: null,
     sheet: {
       status: null,
       statusError: '',
@@ -193,18 +197,21 @@ export const useStore = create<State>((set, get) => {
     openKickoff(kickoffId) {
       set({ kickoffId });
     },
+    openAnalyze(analyzeId) {
+      set({ analyzeId });
+    },
     dismissToast(id) {
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
     },
 
-    addManual({ title, url = '', deadline_at = null }) {
+    addManual({ title, url = '', deadline_at = null, notice_text = '', source }) {
       const at = new Date().toISOString();
       const c: Contest = {
         id: uid(),
         title: title.trim() || '제목 없음',
         host: '',
         alcon_id: null,
-        source: 'manual',
+        source: source ?? (notice_text ? 'paste' : 'manual'),
         url,
         official_url: '',
         field: '',
@@ -223,6 +230,8 @@ export const useStore = create<State>((set, get) => {
         checklist: [],
         links: [],
         receipt: '',
+        notice_text,
+        analysis: null,
         sheet: null,
         status_changed_at: at,
         touched_at: at,
@@ -231,7 +240,7 @@ export const useStore = create<State>((set, get) => {
         deleted_at: null,
       };
       patchContests([c]);
-      persist([c], [event(c.id, 'created', '직접 추가')]);
+      persist([c], [event(c.id, 'created', c.source === 'paste' ? '공고 붙여넣기로 추가' : '직접 추가')]);
       return c;
     },
 

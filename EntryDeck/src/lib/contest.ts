@@ -1,5 +1,6 @@
 // 저장소에서 읽은 공모전 행을 지금 모양으로 맞춤 (예전 버전 · 빈 칸 보정)
 import type { CheckItem, Contest, SavedLink } from '../types';
+import { normalizeAnalysis } from './analysis';
 
 const LINK_KINDS = new Set(['past', 'plan', 'ref']);
 
@@ -9,7 +10,8 @@ function str(v: unknown): string {
 
 export function normalizeContest(raw: Record<string, unknown>): Contest {
   const c = { ...raw } as Record<string, unknown>;
-  for (const k of ['title', 'host', 'url', 'official_url', 'field', 'prize', 'next_action', 'memo', 'announce_method', 'announce_url', 'receipt']) c[k] = str(c[k]);
+  for (const k of ['title', 'host', 'url', 'official_url', 'field', 'prize', 'next_action', 'memo', 'announce_method', 'announce_url', 'receipt', 'notice_text']) c[k] = str(c[k]);
+  c.analysis = c.analysis ? normalizeAnalysis(c.analysis) : null;
   c.progress = Number(c.progress) || 0;
   c.deadline_time_known = Boolean(c.deadline_time_known);
   c.checklist = Array.isArray(c.checklist)

@@ -57,7 +57,7 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
         </p>
       )}
 
-      {(showStage || flags.length > 0 || c.outcome || c.source === 'sheet' || showCheck) && (
+      {(showStage || flags.length > 0 || c.outcome || c.source !== 'manual' || showCheck) && (
         <div className="mt-2 flex flex-wrap items-center gap-1">
           {showStage && <Badge tone={c.stage === 'doing' ? 'lime' : 'mute'}>{STAGE_LABEL[c.stage]}</Badge>}
           {c.outcome && <Badge tone={c.outcome === 'won' ? 'lime' : 'mute'}>{OUTCOME_LABEL[c.outcome]}</Badge>}
@@ -66,6 +66,7 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
               {f.label}
             </Badge>
           ))}
+          {c.source === 'paste' && !c.analysis && <Badge tone="lime">분석 전</Badge>}
           {showCheck && <Badge tone={check.left ? 'mute' : 'lime'}>체크 {check.done}/{check.total}</Badge>}
           {c.sheet?.ai.label && <Badge tone={c.sheet.ai.label === '금지' ? 'coral' : 'mute'}>AI {c.sheet.ai.label}</Badge>}
           {c.source === 'sheet' && !compact && (

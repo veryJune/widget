@@ -1,4 +1,5 @@
 // EntryDeck 데이터 모양
+import type { Analysis } from './lib/analysis';
 
 /** 6단계 상태 파이프라인 (PLAN 3-1) */
 export type Stage = 'inbox' | 'review' | 'todo' | 'doing' | 'waiting' | 'done';
@@ -78,6 +79,10 @@ export interface Contest {
   links: SavedLink[];
   /** 제출 증빙 — 접수번호 · 확인 메일 · 캡처 위치 */
   receipt: string;
+  /** 붙여 넣은 공고 원문 (분석 입력) */
+  notice_text: string;
+  /** 공고 분석 결과 — 프롬프트 왕복으로 받은 JSON (PLAN 4-2) */
+  analysis: Analysis | null;
   sheet: SheetSnapshot | null;
   status_changed_at: string;
   touched_at: string;

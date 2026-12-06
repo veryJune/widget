@@ -8,6 +8,7 @@ import { BoardView } from './components/BoardView';
 import { Detail } from './components/Detail';
 import { InboxView } from './components/InboxView';
 import { KickoffDialog } from './components/KickoffDialog';
+import { AnalyzeDialog } from './components/AnalyzeDialog';
 import { Login, Logo } from './components/Login';
 import { MoveDialog } from './components/MoveDialog';
 import { ScheduleView } from './components/ScheduleView';
@@ -144,6 +145,7 @@ function Shell() {
       <AddDialog open={adding} onClose={() => setAdding(false)} />
       <MoveDialog />
       <KickoffDialog />
+      <AnalyzeDialog />
       <Toasts />
     </div>
   );

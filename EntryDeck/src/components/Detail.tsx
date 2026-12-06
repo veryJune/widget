@@ -8,6 +8,7 @@ import { hostOf, safeUrl } from '../lib/util';
 import { useStore } from '../store';
 import { requestMove } from './MoveDialog';
 import { Checklist, ResultDue, ResultPlace } from './DetailSections';
+import { AnalysisView } from './AnalysisView';
 import { Badge, Button, Dday, Field, IconButton, inputCls, textareaCls } from './ui';
 
 export function Detail() {
@@ -163,6 +164,8 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
             <input className={inputCls} value={c.prize} onChange={(e) => update(c.id, { prize: e.target.value })} />
           </Field>
         </section>
+
+        {c.stage !== 'done' && <AnalysisView c={c} />}
 
         {c.stage !== 'inbox' && <Checklist c={c} />}
 

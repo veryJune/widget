@@ -29,6 +29,8 @@ create table if not exists public.ct_contests (
   checklist           jsonb not null default '[]'::jsonb,      -- 제출 체크리스트 [{id, text, done}]
   links               jsonb not null default '[]'::jsonb,      -- 지난 수상작(past) · 기획 대화(plan) · 참고(ref)
   receipt             text not null default '',                -- 접수번호 · 확인 메일 등 제출 증빙
+  notice_text         text not null default '',                -- 붙여 넣은 공고 원문
+  analysis            jsonb,                                   -- 공고 분석 결과 (값 · 근거 원문 · 상태)
   sheet               jsonb,                                   -- 시트에서 받은 원본 (참고 · 분석 입력용)
   status_changed_at   timestamptz not null default now(),
   touched_at          timestamptz not null default now(),      -- 멈춤 감지
@@ -43,6 +45,8 @@ alter table public.ct_contests add column if not exists announce_url    text not
 alter table public.ct_contests add column if not exists checklist       jsonb not null default '[]'::jsonb;
 alter table public.ct_contests add column if not exists links           jsonb not null default '[]'::jsonb;
 alter table public.ct_contests add column if not exists receipt         text not null default '';
+alter table public.ct_contests add column if not exists notice_text     text not null default '';
+alter table public.ct_contests add column if not exists analysis        jsonb;
 
 create unique index if not exists ct_contests_alcon_uniq on public.ct_contests (user_id, alcon_id) where alcon_id is not null and deleted_at is null;
 create index if not exists ct_contests_user_idx on public.ct_contests (user_id, stage, deadline_at);
