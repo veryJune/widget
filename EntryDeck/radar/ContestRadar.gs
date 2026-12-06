@@ -3193,8 +3193,10 @@ function handleApi_(e, method) {
   if (!saved) {
     return json_({ ok: false, error: 'token_not_set', message: '시트 메뉴 > 공모전 레이더 > 앱 연동: 토큰 보기·만들기 를 먼저 실행하세요.' });
   }
-  if (!safeEqual_(String(params.token || ''), saved)) {
-    return json_({ ok: false, error: 'unauthorized' });
+  // 복사할 때 딸려 온 공백 · 줄바꿈은 무시. 틀리면 받은 길이를 알려 줘 원인을 찾기 쉽게 함 (정상 토큰은 64자)
+  const given = String(params.token || '').replace(/\s+/g, '');
+  if (!safeEqual_(given, saved)) {
+    return json_({ ok: false, error: 'unauthorized', receivedLength: given.length, expectedLength: saved.length });
   }
 
   const action = String(params.action || 'status');
