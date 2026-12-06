@@ -2,11 +2,12 @@
 import { createClient, type SupabaseClient } from '@supabase/supabase-js';
 import type { Contest, ContestEvent } from '../../types';
 import type { Backend, Session } from './types';
+import { normalizeContest } from '../contest';
 
 const CONTEST_COLUMNS = [
   'id', 'title', 'host', 'alcon_id', 'source', 'url', 'official_url', 'field', 'stage', 'outcome',
-  'deadline_at', 'deadline_time_known', 'announce_at', 'prize', 'next_action', 'next_due', 'progress',
-  'memo', 'sheet', 'status_changed_at', 'touched_at', 'created_at', 'updated_at', 'deleted_at',
+  'deadline_at', 'deadline_time_known', 'announce_at', 'announce_method', 'announce_url', 'prize', 'next_action', 'next_due', 'progress',
+  'memo', 'checklist', 'links', 'receipt', 'sheet', 'status_changed_at', 'touched_at', 'created_at', 'updated_at', 'deleted_at',
 ] as const;
 
 function check<T>(res: { data: T; error: { message: string } | null }): T {
@@ -23,12 +24,7 @@ function toRow(c: Contest, userId: string): Record<string, unknown> {
 function fromRow(r: Record<string, unknown>): Contest {
   const c = {} as Record<string, unknown>;
   for (const k of CONTEST_COLUMNS) c[k] = r[k];
-  c.progress = Number(r.progress) || 0;
-  c.title = (r.title as string) || '';
-  c.next_action = (r.next_action as string) || '';
-  c.memo = (r.memo as string) || '';
-  c.prize = (r.prize as string) || '';
-  return c as unknown as Contest;
+  return normalizeContest(c);
 }
 
 export function createSupabaseBackend(url: string, key: string): Backend {

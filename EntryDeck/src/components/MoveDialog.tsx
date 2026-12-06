@@ -2,7 +2,7 @@
 import { useEffect, useState } from 'react';
 import { create } from 'zustand';
 import type { Outcome, Stage } from '../types';
-import { kstDate } from '../lib/dates';
+import { fromLocalInput, kstDate, toLocalInput } from '../lib/dates';
 import { DOING_LIMIT, OUTCOMES, STAGE_LABEL, asksNextAction } from '../lib/stages';
 import { useStore } from '../store';
 import { Button, Field, Modal, inputCls } from './ui';
@@ -26,7 +26,8 @@ export function requestMove(id: string, to: Stage) {
   if (!c || c.stage === to) return;
   const needAction = asksNextAction(to) && !c.next_action.trim();
   const overLimit = to === 'doing' && contests.filter((x) => x.stage === 'doing' && !x.deleted_at).length >= DOING_LIMIT;
-  if (to === 'done' || needAction || overLimit) useMove.getState().open(id, to);
+  // 결과 대기로 갈 때는 제출 기록(발표일 · 접수 확인)과 남은 체크를 한 번 보여 줌
+  if (to === 'done' || to === 'waiting' || needAction || overLimit) useMove.getState().open(id, to);
   else moveStage(id, to);
 }
 
@@ -39,12 +40,16 @@ export function MoveDialog() {
   const [action, setAction] = useState('');
   const [due, setDue] = useState('');
   const [outcome, setOutcome] = useState<Outcome>('lost');
+  const [announce, setAnnounce] = useState('');
+  const [receipt, setReceipt] = useState('');
 
   useEffect(() => {
     if (!contest) return;
     setAction(contest.next_action);
     setDue(contest.next_due || '');
     setOutcome(contest.outcome || (contest.stage === 'waiting' ? 'lost' : 'gave_up'));
+    setAnnounce(toLocalInput(contest.announce_at));
+    setReceipt(contest.receipt);
   }, [contest?.id, request?.to]); // eslint-disable-line react-hooks/exhaustive-deps
 
   if (!request || !contest) return null;
@@ -55,6 +60,7 @@ export function MoveDialog() {
   const submit = () => {
     if (to === 'done') moveStage(contest.id, to, { outcome });
     else if (ask) moveStage(contest.id, to, { next_action: action.trim(), next_due: due || null });
+    else if (to === 'waiting') moveStage(contest.id, to, { announce_at: fromLocalInput(announce), receipt: receipt.trim() });
     else moveStage(contest.id, to);
     close();
   };
@@ -102,6 +108,7 @@ export function MoveDialog() {
           </Field>
         </form>
       )}
+      {to === 'waiting' && <WaitingFields left={contest.checklist.filter((x) => !x.done).map((x) => x.text)} announce={announce} setAnnounce={setAnnounce} receipt={receipt} setReceipt={setReceipt} onSubmit={submit} />}
       {to === 'done' && (
         <div className="grid grid-cols-2 gap-2">
           {OUTCOMES.map((o) => (
@@ -117,5 +124,37 @@ export function MoveDialog() {
         </div>
       )}
     </Modal>
+  );
+}
+
+function WaitingFields({ left, announce, setAnnounce, receipt, setReceipt, onSubmit }: { left: string[]; announce: string; setAnnounce: (v: string) => void; receipt: string; setReceipt: (v: string) => void; onSubmit: () => void }) {
+  return (
+    <form
+      className="space-y-3"
+      onSubmit={(e) => {
+        e.preventDefault();
+        onSubmit();
+      }}
+    >
+      {left.length > 0 && (
+        <div className="rounded-lg border border-amber/30 bg-amber/10 px-3 py-2 text-[13px] leading-relaxed text-amber">
+          체크리스트 {left.length}개가 남아 있어요. 제출 전에 한 번 더 보세요.
+          <ul className="mt-1 space-y-0.5 text-[12.5px] text-amber/90">
+            {left.slice(0, 5).map((t) => (
+              <li key={t} className="truncate">
+                · {t}
+              </li>
+            ))}
+            {left.length > 5 && <li>· 외 {left.length - 5}개</li>}
+          </ul>
+        </div>
+      )}
+      <Field label="발표" hint="모르면 비워 두기 — 제출 4주 뒤 한 번 물어봐요">
+        <input className={`${inputCls} num`} type="datetime-local" value={announce} onChange={(e) => setAnnounce(e.target.value)} data-autofocus />
+      </Field>
+      <Field label="접수 확인" hint="접수번호 · 확인 메일 · 캡처 위치">
+        <input className={inputCls} value={receipt} onChange={(e) => setReceipt(e.target.value)} placeholder="예: 접수번호 2026-0123 · 12.09 확인 메일" />
+      </Field>
+    </form>
   );
 }

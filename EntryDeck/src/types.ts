@@ -8,6 +8,23 @@ export type Outcome = 'won' | 'lost' | 'gave_up' | 'missed';
 
 export type Source = 'sheet' | 'paste' | 'manual';
 
+/** 제출 체크리스트 한 줄 */
+export interface CheckItem {
+  id: string;
+  text: string;
+  done: boolean;
+}
+
+/** 저장해 둔 링크 — 지난 회차 결과 · 수상작(past), 기획 대화(plan), 참고(ref) */
+export type LinkKind = 'past' | 'plan' | 'ref';
+export interface SavedLink {
+  id: string;
+  kind: LinkKind;
+  url: string;
+  label: string;
+  at: string;
+}
+
 /** 시트(레이더)에서 온 원본 — 앱은 이 값을 그대로 믿지 않고 참고 · 분석 입력으로만 씀 */
 export interface SheetSnapshot {
   alconId: string;
@@ -48,11 +65,19 @@ export interface Contest {
   /** 마감 시각을 공고에서 확인했는가 (시트는 날짜만 줌) */
   deadline_time_known: boolean;
   announce_at: string | null;
+  /** 발표 방법 — 홈페이지 공지 · 개별 연락 · SNS … */
+  announce_method: string;
+  /** 이번 회차 발표가 올라오는 곳 (게시판 링크) */
+  announce_url: string;
   prize: string;
   next_action: string;
   next_due: string | null; // YYYY-MM-DD
   progress: number; // 0~100
   memo: string;
+  checklist: CheckItem[];
+  links: SavedLink[];
+  /** 제출 증빙 — 접수번호 · 확인 메일 · 캡처 위치 */
+  receipt: string;
   sheet: SheetSnapshot | null;
   status_changed_at: string;
   touched_at: string;

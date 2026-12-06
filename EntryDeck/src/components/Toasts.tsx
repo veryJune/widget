@@ -9,6 +9,18 @@ export function Toasts() {
       {toasts.map((t) => (
         <div key={t.id} className={`rise pointer-events-auto flex max-w-[520px] items-start gap-2 rounded-xl border px-4 py-2.5 text-[13px] shadow-xl backdrop-blur ${t.tone === 'error' ? 'border-coral/40 bg-[#2a1712]/95 text-coral' : 'border-line bg-raise/95 text-ink'}`}>
           <span className="flex-1 leading-relaxed">{t.text}</span>
+          {t.action && (
+            <button
+              type="button"
+              onClick={() => {
+                t.action!.run();
+                dismiss(t.id);
+              }}
+              className="shrink-0 font-bold text-lime hover:underline"
+            >
+              {t.action.label}
+            </button>
+          )}
           <button type="button" aria-label="닫기" onClick={() => dismiss(t.id)} className="text-faint hover:text-ink">
             <X size={14} />
           </button>

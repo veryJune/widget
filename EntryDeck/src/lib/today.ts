@@ -2,6 +2,7 @@
 import type { Contest } from '../types';
 import { daysSince, ddayOf, kstDate } from './dates';
 import { DOING_LIMIT, isActive } from './stages';
+import { checklistCount } from './checklist';
 
 export type FlagKind =
   | 'announce_overdue' // 발표일이 지났는데 결과가 비어 있음
@@ -11,7 +12,8 @@ export type FlagKind =
   | 'due' // 다음 행동 기한 오늘 · 지남
   | 'no_action' // 할 것 · 작업 중인데 다음 행동 없음
   | 'stalled' // 7일 동안 변화 없음
-  | 'week'; // 이번 주(D-4 ~ D-7) 마감
+  | 'week' // 이번 주(D-4 ~ D-7) 마감
+  | 'checklist'; // 마감 3일 이내인데 체크리스트가 남음 (배지만, 칸은 마감 쪽)
 
 export interface Flag {
   kind: FlagKind;
@@ -49,6 +51,8 @@ export function flagsOf(c: Contest, now: Date | number = Date.now()): Flag[] {
     if (d !== null && d < 0) flags.push({ kind: 'deadline_passed', label: `마감 ${-d}일 지남` });
     else if (d !== null && d <= 3) flags.push({ kind: 'deadline_soon', label: d === 0 ? '오늘 마감' : `D-${d}` });
     else if (d !== null && d <= 7) flags.push({ kind: 'week', label: `D-${d}` });
+    const left = checklistCount(c).left;
+    if (d !== null && d <= 3 && left > 0 && c.stage !== 'review') flags.push({ kind: 'checklist', label: `체크 ${left}개 남음` });
 
     if (c.next_due && c.next_action && c.next_due <= today) {
       flags.push({ kind: 'due', label: c.next_due < today ? `할 일 ${-(ddayOf(c.next_due, now) ?? 0)}일 밀림` : '오늘 할 일' });
@@ -81,7 +85,8 @@ export function buildToday(contests: Contest[], now: Date | number = Date.now())
   for (const c of live) {
     const flags = flagsOf(c, now);
     if (!flags.length) continue;
-    const first = SECTION_ORDER.find((s) => flags.some((f) => f.kind === s.kind))!;
+    const first = SECTION_ORDER.find((s) => flags.some((f) => f.kind === s.kind));
+    if (!first) continue;
     const list = buckets.get(first.kind) || [];
     list.push({ contest: c, flags });
     buckets.set(first.kind, list);

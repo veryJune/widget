@@ -1,6 +1,7 @@
 // 체험 모드: 이 브라우저(localStorage)에만 저장
 import type { Contest, ContestEvent } from '../../types';
 import type { Backend } from './types';
+import { normalizeContest } from '../contest';
 
 const KEY_CONTESTS = 'entrydeck:contests';
 const KEY_EVENTS = 'entrydeck:events';
@@ -32,7 +33,7 @@ export function createLocalBackend(): Backend {
       return () => {};
     },
     async fetchContests() {
-      return read<Contest>(KEY_CONTESTS);
+      return read<Record<string, unknown>>(KEY_CONTESTS).map(normalizeContest);
     },
     async saveContests(list) {
       const all = new Map(read<Contest>(KEY_CONTESTS).map((c) => [c.id, c]));

@@ -17,8 +17,8 @@ export function contest(over: Partial<Contest> = {}): Contest {
   const at = '2026-12-01T00:00:00.000Z';
   return {
     id: 'c1', title: '테스트 공모전', host: '', alcon_id: null, source: 'manual', url: '', official_url: '', field: '',
-    stage: 'inbox', outcome: null, deadline_at: null, deadline_time_known: false, announce_at: null, prize: '',
-    next_action: '', next_due: null, progress: 0, memo: '', sheet: null,
+    stage: 'inbox', outcome: null, deadline_at: null, deadline_time_known: false, announce_at: null, announce_method: '', announce_url: '', prize: '',
+    next_action: '', next_due: null, progress: 0, memo: '', checklist: [], links: [], receipt: '', sheet: null,
     status_changed_at: at, touched_at: at, created_at: at, updated_at: at, deleted_at: null,
     ...over,
   };

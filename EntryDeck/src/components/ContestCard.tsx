@@ -3,6 +3,7 @@ import { ArrowRight, Sheet } from 'lucide-react';
 import type { Contest } from '../types';
 import { ddayOf, formatYmd } from '../lib/dates';
 import { OUTCOME_LABEL, STAGE_LABEL } from '../lib/stages';
+import { checklistCount } from '../lib/checklist';
 import type { Flag } from '../lib/today';
 import { useStore } from '../store';
 import { Badge, Dday } from './ui';
@@ -16,6 +17,7 @@ const FLAG_TONE: Record<Flag['kind'], 'coral' | 'amber' | 'sky' | 'mute'> = {
   no_action: 'mute',
   stalled: 'mute',
   week: 'mute',
+  checklist: 'amber',
 };
 
 export function ContestCard({ c, flags = [], showStage = false, compact = false }: { c: Contest; flags?: Flag[]; showStage?: boolean; compact?: boolean }) {
@@ -23,6 +25,8 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
   const selected = useStore((s) => s.selectedId === c.id);
   const d = c.stage === 'waiting' ? ddayOf(c.announce_at) : ddayOf(c.deadline_at);
   const showDday = c.stage !== 'done';
+  const check = checklistCount(c);
+  const showCheck = !compact && check.total > 0 && (c.stage === 'todo' || c.stage === 'doing') && !flags.some((f) => f.kind === 'checklist');
   return (
     <button
       type="button"
@@ -45,7 +49,7 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
         )}
       </div>
 
-      {!compact && c.next_action && c.stage !== 'done' && (
+      {!compact && c.next_action && c.stage !== 'done' && c.stage !== 'waiting' && (
         <p className="mt-2 flex items-center gap-1.5 text-[12.5px] text-ink/90">
           <ArrowRight size={13} className="shrink-0 text-lime" />
           <span className="truncate">{c.next_action}</span>
@@ -53,7 +57,7 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
         </p>
       )}
 
-      {(showStage || flags.length > 0 || c.outcome || c.source === 'sheet' || c.progress > 0) && (
+      {(showStage || flags.length > 0 || c.outcome || c.source === 'sheet' || showCheck) && (
         <div className="mt-2 flex flex-wrap items-center gap-1">
           {showStage && <Badge tone={c.stage === 'doing' ? 'lime' : 'mute'}>{STAGE_LABEL[c.stage]}</Badge>}
           {c.outcome && <Badge tone={c.outcome === 'won' ? 'lime' : 'mute'}>{OUTCOME_LABEL[c.outcome]}</Badge>}
@@ -62,6 +66,7 @@ export function ContestCard({ c, flags = [], showStage = false, compact = false 
               {f.label}
             </Badge>
           ))}
+          {showCheck && <Badge tone={check.left ? 'mute' : 'lime'}>체크 {check.done}/{check.total}</Badge>}
           {c.sheet?.ai.label && <Badge tone={c.sheet.ai.label === '금지' ? 'coral' : 'mute'}>AI {c.sheet.ai.label}</Badge>}
           {c.source === 'sheet' && !compact && (
             <span className="ml-auto inline-flex items-center gap-0.5 text-[10.5px] text-faint" title="레이더 시트에서 가져옴">

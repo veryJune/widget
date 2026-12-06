@@ -1,12 +1,13 @@
 // 상세 원페이지 (PLAN 3-4) — PC는 오른쪽 패널, 좁은 화면은 전체 화면
 import { useEffect, useLayoutEffect, useRef, useState } from 'react';
-import { ExternalLink, History, RotateCcw, Trash2, X } from 'lucide-react';
+import { ExternalLink, History, MessageSquare, RotateCcw, Sparkles, Trash2, X } from 'lucide-react';
 import type { Contest, ContestEvent } from '../types';
 import { ddayOf, formatKst, fromLocalInput, kstDate, relative, toLocalInput } from '../lib/dates';
 import { OUTCOME_LABEL, STAGES } from '../lib/stages';
 import { hostOf, safeUrl } from '../lib/util';
 import { useStore } from '../store';
 import { requestMove } from './MoveDialog';
+import { Checklist, ResultDue, ResultPlace } from './DetailSections';
 import { Badge, Button, Dday, Field, IconButton, inputCls, textareaCls } from './ui';
 
 export function Detail() {
@@ -36,6 +37,9 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
   const d = ddayOf(c.deadline_at);
   const url = safeUrl(c.url);
   const official = safeUrl(c.official_url);
+  const openKickoff = useStore((s) => s.openKickoff);
+  const plan = c.links.filter((l) => l.kind === 'plan').at(-1);
+  const planUrl = plan ? safeUrl(plan.url) : null;
 
   return (
     <>
@@ -76,6 +80,16 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
                 원문 · {hostOf(url)} <ExternalLink size={13} />
               </a>
             )}
+            {planUrl && (
+              <a href={planUrl} target="_blank" rel="noreferrer noopener" className="inline-flex h-8 items-center gap-1.5 rounded-lg bg-raise px-3 text-[13px] font-semibold text-mute hover:text-ink">
+                <MessageSquare size={13} /> 기획 대화
+              </a>
+            )}
+            {c.stage !== 'done' && c.stage !== 'waiting' && (
+              <button type="button" onClick={() => openKickoff(c.id)} className="inline-flex h-8 items-center gap-1.5 rounded-lg border border-lime/40 px-3 text-[13px] font-semibold text-lime hover:bg-lime/10">
+                <Sparkles size={13} /> 기획 시작
+              </button>
+            )}
           </div>
         </section>
 
@@ -107,8 +121,10 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
           )}
         </section>
 
+        <ResultDue c={c} />
+
         {/* 다음 행동 */}
-        {c.stage !== 'done' && (
+        {c.stage !== 'done' && c.stage !== 'waiting' && (
           <section className="rounded-xl border border-line bg-panel p-3">
             <Field label="다음 행동">
               <input className={inputCls} value={c.next_action} placeholder="예: 콘티 확정" onChange={(e) => update(c.id, { next_action: e.target.value })} />
@@ -143,13 +159,14 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
               공고에서 23:59 마감이 맞는지 확인했어요
             </button>
           )}
-          <Field label="발표" hint={c.stage === 'waiting' && !c.announce_at ? '모르면 비워 두기 — 제출 4주 뒤 한 번 물어봐요' : undefined}>
-            <input className={`${inputCls} num`} type="datetime-local" value={toLocalInput(c.announce_at)} onChange={(e) => update(c.id, { announce_at: fromLocalInput(e.target.value) }, '발표일 수정')} />
-          </Field>
           <Field label="상금 · 혜택">
             <input className={inputCls} value={c.prize} onChange={(e) => update(c.id, { prize: e.target.value })} />
           </Field>
         </section>
+
+        {c.stage !== 'inbox' && <Checklist c={c} />}
+
+        <ResultPlace c={c} />
 
         {c.sheet && <SheetInfo c={c} />}
 

@@ -19,11 +19,16 @@ create table if not exists public.ct_contests (
   deadline_at         timestamptz,
   deadline_time_known boolean not null default false,          -- 시트는 날짜만 줌 → 공고에서 시각 확인 전 false
   announce_at         timestamptz,
+  announce_method     text not null default '',                -- 홈페이지 공지 · 개별 연락 · SNS …
+  announce_url        text not null default '',                -- 이번 회차 발표 게시판
   prize               text not null default '',
   next_action         text not null default '',
   next_due            date,
   progress            smallint not null default 0 check (progress between 0 and 100),
   memo                text not null default '',
+  checklist           jsonb not null default '[]'::jsonb,      -- 제출 체크리스트 [{id, text, done}]
+  links               jsonb not null default '[]'::jsonb,      -- 지난 수상작(past) · 기획 대화(plan) · 참고(ref)
+  receipt             text not null default '',                -- 접수번호 · 확인 메일 등 제출 증빙
   sheet               jsonb,                                   -- 시트에서 받은 원본 (참고 · 분석 입력용)
   status_changed_at   timestamptz not null default now(),
   touched_at          timestamptz not null default now(),      -- 멈춤 감지
@@ -31,6 +36,13 @@ create table if not exists public.ct_contests (
   updated_at          timestamptz not null default now(),
   deleted_at          timestamptz
 );
+
+-- 예전 버전으로 이미 표를 만든 경우를 위한 칸 추가 (있으면 건너뜀)
+alter table public.ct_contests add column if not exists announce_method text not null default '';
+alter table public.ct_contests add column if not exists announce_url    text not null default '';
+alter table public.ct_contests add column if not exists checklist       jsonb not null default '[]'::jsonb;
+alter table public.ct_contests add column if not exists links           jsonb not null default '[]'::jsonb;
+alter table public.ct_contests add column if not exists receipt         text not null default '';
 
 create unique index if not exists ct_contests_alcon_uniq on public.ct_contests (user_id, alcon_id) where alcon_id is not null and deleted_at is null;
 create index if not exists ct_contests_user_idx on public.ct_contests (user_id, stage, deadline_at);

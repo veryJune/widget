@@ -14,6 +14,7 @@ export interface Toast {
   id: string;
   text: string;
   tone: 'info' | 'error';
+  action?: { label: string; run: () => void };
 }
 
 interface SheetState {
@@ -36,6 +37,8 @@ interface State {
   saveState: SaveState;
   toasts: Toast[];
   sheet: SheetState;
+  /** 기획 시작 창을 연 공모전 */
+  kickoffId: string | null;
 
   init(): Promise<void>;
   signIn(email: string, password: string): Promise<void>;
@@ -43,12 +46,13 @@ interface State {
 
   setView(v: View): void;
   select(id: string | null): void;
-  toast(text: string, tone?: Toast['tone']): void;
+  toast(text: string, tone?: Toast['tone'], action?: Toast['action']): void;
+  openKickoff(id: string | null): void;
   dismissToast(id: string): void;
 
   addManual(input: { title: string; url?: string; deadline_at?: string | null }): Contest;
   update(id: string, patch: Partial<Contest>, log?: string): void;
-  moveStage(id: string, stage: Stage, extra?: { outcome?: Outcome | null; next_action?: string; next_due?: string | null }): void;
+  moveStage(id: string, stage: Stage, extra?: MoveExtra): void;
   remove(id: string): void;
   restore(id: string): void;
   loadEvents(id: string): Promise<ContestEvent[]>;
@@ -57,6 +61,14 @@ interface State {
   pullFromSheet(opts?: { quiet?: boolean }): Promise<void>;
   searchSheet(f: SearchFilter): Promise<void>;
   importFromSheet(items: RadarItem[]): Promise<void>;
+}
+
+export interface MoveExtra {
+  outcome?: Outcome | null;
+  next_action?: string;
+  next_due?: string | null;
+  announce_at?: string | null;
+  receipt?: string;
 }
 
 /* ---------- 저장 큐: 0.6초 묶어서 한 번에 ---------- */
@@ -127,6 +139,7 @@ export const useStore = create<State>((set, get) => {
     selectedId: null,
     saveState: 'saved',
     toasts: [],
+    kickoffId: null,
     sheet: {
       status: null,
       statusError: '',
@@ -172,10 +185,13 @@ export const useStore = create<State>((set, get) => {
     select(selectedId) {
       set({ selectedId });
     },
-    toast(text, tone = 'info') {
-      const t = { id: uid(), text, tone };
+    toast(text, tone = 'info', action) {
+      const t: Toast = { id: uid(), text, tone, action };
       set({ toasts: get().toasts.concat(t).slice(-4) });
-      setTimeout(() => get().dismissToast(t.id), tone === 'error' ? 7000 : 3500);
+      setTimeout(() => get().dismissToast(t.id), tone === 'error' || action ? 7000 : 3500);
+    },
+    openKickoff(kickoffId) {
+      set({ kickoffId });
     },
     dismissToast(id) {
       set({ toasts: get().toasts.filter((t) => t.id !== id) });
@@ -197,11 +213,16 @@ export const useStore = create<State>((set, get) => {
         deadline_at,
         deadline_time_known: Boolean(deadline_at),
         announce_at: null,
+        announce_method: '',
+        announce_url: '',
         prize: '',
         next_action: '',
         next_due: null,
         progress: 0,
         memo: '',
+        checklist: [],
+        links: [],
+        receipt: '',
         sheet: null,
         status_changed_at: at,
         touched_at: at,
@@ -234,6 +255,8 @@ export const useStore = create<State>((set, get) => {
         outcome,
         next_action: extra.next_action ?? old.next_action,
         next_due: extra.next_due !== undefined ? extra.next_due : old.next_due,
+        announce_at: extra.announce_at !== undefined ? extra.announce_at : old.announce_at,
+        receipt: extra.receipt ?? old.receipt,
         progress: stage === 'waiting' || (stage === 'done' && outcome !== 'gave_up' && outcome !== 'missed') ? 100 : old.progress,
         status_changed_at: at,
         touched_at: at,
@@ -242,6 +265,8 @@ export const useStore = create<State>((set, get) => {
       patchContests([next]);
       const text = `${STAGE_LABEL[old.stage]} → ${STAGE_LABEL[stage]}${outcome ? ` (${OUTCOME_LABEL[outcome]})` : ''}`;
       persist([next], [event(id, 'stage', text)]);
+      // '할 것'으로 오면 기획 시작을 권함 (PLAN 3-8)
+      if (stage === 'todo' && old.stage !== 'doing') get().toast('할 것으로 옮겼어요', 'info', { label: '기획 시작', run: () => get().openKickoff(id) });
     },
 
     remove(id) {
@@ -251,6 +276,7 @@ export const useStore = create<State>((set, get) => {
       patchContests([next]);
       persist([next], [event(id, 'edit', '삭제')]);
       if (get().selectedId === id) set({ selectedId: null });
+      get().toast('삭제했어요', 'info', { label: '되돌리기', run: () => get().restore(id) });
     },
     restore(id) {
       const old = get().contests.find((c) => c.id === id);
