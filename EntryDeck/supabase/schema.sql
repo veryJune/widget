@@ -62,6 +62,7 @@ create table if not exists public.ct_events (
 );
 
 create index if not exists ct_events_contest_idx on public.ct_events (contest_id, at desc);
+create index if not exists ct_events_user_idx on public.ct_events (user_id);
 
 -- 3) 보안 규칙(RLS): 로그인한 본인 데이터만 ------------------------------------
 alter table public.ct_contests enable row level security;
@@ -70,14 +71,14 @@ alter table public.ct_events enable row level security;
 drop policy if exists "ct own contests" on public.ct_contests;
 create policy "ct own contests" on public.ct_contests
   for all to authenticated
-  using (user_id = auth.uid())
-  with check (user_id = auth.uid());
+  using (user_id = (select auth.uid()))
+  with check (user_id = (select auth.uid()));
 
 drop policy if exists "ct own events" on public.ct_events;
 create policy "ct own events" on public.ct_events
   for all to authenticated
-  using (user_id = auth.uid())
+  using (user_id = (select auth.uid()))
   with check (
-    user_id = auth.uid()
-    and exists (select 1 from public.ct_contests c where c.id = contest_id and c.user_id = auth.uid())
+    user_id = (select auth.uid())
+    and exists (select 1 from public.ct_contests c where c.id = contest_id and c.user_id = (select auth.uid()))
   );
