@@ -71,6 +71,13 @@ supabase/schema.sql   테이블 · RLS
 test/                 vitest
 ```
 
-## 아직 없는 것 (Phase 1 다음 단계)
+## 배포
 
-- 4단계: Supabase 테이블 적용 · Vercel 배포 · 아이패드 실기기 확인
+- 주소: https://entrydeck.vercel.app (Vercel 프로젝트 `entrydeck`, 루트 `EntryDeck`, 서울 icn1)
+- 접속 보호: 운영 주소는 앱 로그인(Supabase)만, 미리보기 배포는 Vercel 로그인까지 (Standard Protection)
+- 환경변수: `VITE_SUPABASE_*`(전체), `RADAR_URL`(Production), `RADAR_TOKEN`(Production · Sensitive). 바꾼 뒤엔 Redeploy
+- Supabase: `ct_contests` · `ct_events` 적용 완료 (마이그레이션 `entrydeck_ct_tables`)
+
+## 아직 없는 것
+
+- 아이패드 실기기 확인 (가로 · 세로 배치, 시트 가져오기, 홈 화면에 추가)
