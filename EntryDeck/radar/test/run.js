@@ -1,0 +1,489 @@
+// 실행: TZ=Asia/Seoul node EntryDeck/radar/test/run.js
+// V3.0 모양의 시트에서 시작해 V3.1 수집 · 체크 · 앱 가져오기 흐름을 가짜 환경으로 돌려 봄
+'use strict';
+const fs = require('fs');
+const path = require('path');
+const vm = require('vm');
+const assert = require('assert');
+const { createEnv } = require('./fake-gas');
+
+const SCRIPT = fs.readFileSync(path.join(__dirname, '..', 'ContestRadar.gs'), 'utf8');
+
+const DAY = 86400000;
+const today = new Date(); today.setHours(0, 0, 0, 0);
+const ymd = offset => {
+  const d = new Date(today.getTime() + offset * DAY);
+  return `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2, '0')}-${String(d.getDate()).padStart(2, '0')}`;
+};
+
+/* ---------- 상세 페이지 가짜 HTML (시트에 남은 실제 값 모양을 따라 만듦) ---------- */
+function detailHtml(o) {
+  const rows = (o.fields || []).map(([k, v]) => `<tr><th>${k}</th><td>${v}</td></tr>`).join('');
+  return `<html><head><title>${o.title} | 올콘</title></head><body>
+<header><nav>공모전 대외활동 교육 로그인 회원가입</nav></header>
+<h2>${o.title}</h2>
+<table class="info">${rows}</table>
+${o.noDisclaimer ? '' : '<p class="notice">본 정보는 주최측에서 제공한 정보이며, 올콘은 그 내용에 대해 책임지지 않습니다.</p>'}
+<div class="contents">${o.body}</div>
+<div class="btns"><a href="/list/contest/1">목록으로</a></div>
+<footer>공모전 배너 단가안내 서비스이용약관 책임의 한계와 법적 고지 개인정보처리방침 이메일주소 무단수집거부 회사명 : (주)예시신문사 대표 : 홍길동</footer>
+</body></html>`;
+}
+
+const DETAILS = {
+  '545061': detailHtml({
+    title: '서울 로컬브랜드 AI 숏폼 공모전',
+    fields: [['분야', '사진·영상'], ['응모대상', '일반인, 대학생'], ['주최', '명지전문대학'],
+      ['접수기간', `2026-11-20 ~ ${ymd(10)}`], ['시상내역', '총 상금 200만원'],
+      ['접수처', '<a href="https://forms.gle/exampleForm1" target="_blank"><img src="/img/go.png"></a>']],
+    body: '○ 공모 개요 - 지역 로컬 브랜드를 알리는 숏폼 ○ 지원자격 - AI와 콘텐츠 제작·마케팅에 관심 있는 학생 및 일반인 누구나 (개인 또는 팀) ○ 접수방법 - 1. 제공된 제품 에셋과 생성형 AI를 활용해 15~60초 세로형 (9:16, 1080×1920px) 숏폼 영상(MP4) 제작 - 2. 본인 인스타그램(릴스) 또는 유튜브(쇼츠) 계정에 전체공개로 업로드 ※ 필수 해시태그: #서울로컬브랜드AI공모전 #예시학교 ○ 시상내역 * 총 200만원 - 대상(1) 100만원 ○ 혜택 - 1:1 멘토링 지원 ○ 유의사항 - 순수 창작물이어야 하며, 음원·폰트·초상권 등 제3자의 저작권을 침해하거나 허위·과장 표현 사용 시 심사에서 제외됩니다. - 출품 및 수상 콘텐츠는 주최기관 및 참여 로컬 브랜드의 홍보 목적으로 활용될 수 있습니다. ○ 문의 - ☏ 문의처: 운영사무국 (이메일: office@example.com / 전화: 010-0000-0000)'
+  }),
+  '545065': detailHtml({
+    title: '건강보험을 RE:BOOM 하라! 공모전',
+    fields: [['분야', '기획/아이디어'], ['응모대상', '제한없음'], ['주최', '국민건강보험공단'],
+      ['시상내역', '총 상금 840만원(6개작)'], ['홈페이지', '<a href="https://www.example.or.kr/contest">https://www.example.or.kr/contest</a>']],
+    body: '○ 제출 - PPT(PDF 변환 파일 포함) - 분량: 표지 포함 10매 이내(발표 시간 10분) - 형식: 자유형식 ※제출 PPT에 이미지·영상 등 포함 시 AI 활용 여부 표기 ※1인(팀)당 최대 2작품 출품 가능 ○ 심사방법 - 1차 서류 심사 → 2차 전문가 PT 발표 심사 ○ 시상내역 * 총 840만원(6개작) - 대상(1) 이사장 상장 및 상금 300만원'
+  }),
+  '600001': detailHtml({
+    title: '상주시 홍보영상 공모전',
+    fields: [['분야', '영상'], ['응모대상', '만 19세 이상 일반인 누구나'], ['주최', '상주시'], ['시상내역', '총 500만원']],
+    body: '○ 주제 - 상주의 사계절 ○ 규격 - 60초 이내 가로 영상 ○ 저작권 - 수상작의 저작권은 주최측에 귀속되며 홍보 목적으로 편집·활용할 수 있습니다.'
+  }),
+  '600004': detailHtml({
+    title: '대한민국 관광사진 공모전',
+    fields: [['응모대상', '제한없음'], ['주최', '한국관광공사'], ['시상내역', '대상 300만원']],
+    body: '○ 출품 규정 - 생성형 AI를 활용한 이미지는 출품할 수 없으며, 적발 시 수상을 취소합니다. ○ 저작권 - 수상작의 저작재산권은 한국관광공사에 귀속됩니다. - 응모작은 반환하지 않습니다.'
+  }),
+  default: id => detailHtml({
+    title: `테스트 공모전 ${id}`,
+    fields: [['응모대상', '일반인'], ['시상내역', '상금 50만원']],
+    body: '○ 주제 - 자유 ○ 유의사항 - 타인의 저작물 도용 시 수상이 취소됩니다.'
+  })
+};
+
+/* ---------- 목록 API 가짜 응답 ---------- */
+function row(id, title, host, cate, target, endOffset, status) {
+  return {
+    cl_srl: id, cl_title: title, cl_host: host, cl_cate: cate, cl_target: target,
+    cl_start_date: ymd(-20), cl_end_date: ymd(endOffset), cl_status: status || `접수중 D-${endOffset}`
+  };
+}
+
+const SPECIAL = [
+  row('545061', '서울 로컬브랜드 AI 숏폼 공모전', '명지전문대학', '아이디어·창업·마케팅·네이밍 사진·영상', '일반인 대학생', 10),
+  row('545065', '건강보험을 RE:BOOM 하라! 공모전', '국민건강보험공단', '아이디어·창업·마케팅·네이밍', '제한없음', 3),
+  row('600001', '상주시 홍보영상 공모전', '상주시', '사진·영상', '', 15),
+  row('600002', '충청남도 숏폼 챌린지', '충청남도', '사진·영상', '일반인', 25),
+  row('600003', '청년 정책 영상 공모전', '국민의힘 경기도당 청년위원회', '사진·영상', '일반인', 12),
+  row('600004', '대한민국 관광사진 공모전', '한국관광공사', '사진·영상', '제한없음', 30),
+  row('600010', '해운대 영상 공모전', '해운대구', '사진·영상', '일반인', 18),
+  row('600011', '가구 디자인 공모전', '한샘가구', '디자인·그림·웹툰', '일반인', 18),
+  row('600012', '구민 사진 공모전', '부산 해운대구', '사진·영상', '일반인', 19),
+  row('600013', '다시 쓰는 광고 공모전', '(주)다시', '디자인·그림·웹툰', '일반인', 19),
+  row('600014', '오늘 마감 영상 공모전', '한국예시협회', '사진·영상', '일반인', 0, '오늘마감')
+];
+const FILLER = [];
+for (let i = 0; i < 52; i++) {
+  const kinds = [['사진·영상', '영상'], ['디자인·그림·웹툰', '포스터 디자인'], ['문학·학술', '수기'], ['아이디어·창업·마케팅·네이밍', '아이디어']];
+  const [cate, word] = kinds[i % 4];
+  // 앞 3건만 D-Day 범위 안(새 항목 → 상세 대상), 나머지는 최대 D-Day(60) 밖이라 상세를 열지 않음
+  const dday = i < 3 ? 35 + i : 61 + (i % 30);
+  FILLER.push(row(String(700000 + i), `제${i + 1}회 예시 ${word} 공모전`, i % 3 ? '한국예시협회' : '(주)예시컴퍼니', cate, i % 5 ? '일반인' : '대학생', dday));
+}
+const ALL_T1 = SPECIAL.concat(FILLER);
+const T3 = [FILLER[0], FILLER[1], row('800001', '청소년 영상 공모전', '예시교육청', '사진·영상', '청소년', 9)];
+
+let apiRows = { '1': ALL_T1, '3': T3 };
+function fetchFake(url, opts) {
+  if (url.indexOf('ajax.contest_list.php') >= 0) {
+    const t = opts.payload.t;
+    const page = Number(opts.payload.page);
+    const size = Number(opts.payload.dataRows);
+    const rows = apiRows[t] || [];
+    const totalPage = Math.max(1, Math.ceil(rows.length / size));
+    return { body: JSON.stringify({ rows: rows.slice((page - 1) * size, page * size), totalPage, totalCount: rows.length }) };
+  }
+  const id = url.split('/').pop();
+  return { body: DETAILS[id] || DETAILS.default(id) };
+}
+
+/* ---------- V3.0 모양의 시트 준비 ---------- */
+const V30_LIST = ['D-Day', '진행상황', '활동분야', '제목', '주최', '주최등급', '응모대상', '접수마감', '원문', '상금·혜택', 'AI 조건', '주요키워드', '추천점수', '신규', '발견소스', '상세확인', '최초발견', '최종확인', '메모', '올콘ID'];
+const V30_MASTER = ['D-Day', '분류결과', '진행상황', '활동분야', '제목', '주최', '주최등급', '응모대상', '접수마감', '상금·혜택', 'AI 조건', '저작권 주의', '제외·검토사유', '주요키워드', '추천점수', '신규', '발견소스', '상세확인', '최초발견', '최종확인', '원문링크', '원본카테고리', '원본상태', '주최판단근거', '상세요약', '메모', '데이터해시', '올콘ID'];
+
+const USER_HOSTS = [
+  ['S', 60, '대통령실|국회|대법원|헌법재판소|감사원|국무조정실|국가보훈부|기획재정부|교육부|과학기술정보통신부|외교부|통일부|법무부|국방부|행정안전부|문화체육관광부|농림축산식품부|산업통상자원부|보건복지부|환경부|고용노동부|여성가족부|국토교통부|해양수산부|중소벤처기업부|식품의약품안전처|질병관리청|경찰청|소방청|국가유산청|산림청|특허청|통계청|기상청|조달청|관세청|국세청|병무청', '중앙정부·국가기관·정부부처·청'],
+  ['S', 58, '특별시|광역시|특별자치시|특별자치도|도청|시청|군청|구청|교육청|^경기도$|^경기도[ ·,(/]|^강원도$|^강원도[ ·,(/]|^충청북도$|^충청북도[ ·,(/]|^충청남도$|^충청남도[ ·,(/]|^전라북도$|^전라북도[ ·,(/]|^전라남도$|^전라남도[ ·,(/]|^경상북도$|^경상북도[ ·,(/]|^경상남도$|^경상남도[ ·,(/]', '광역·기초지자체 및 교육청'],
+  ['A', 48, '한국관광공사|한국콘텐츠진흥원|국민건강보험공단|개발공사|관광공사', '주요 공공기관·공기업·공단'],
+  ['A', 45, '진흥원|공사|공단|국립.*연구원|테크노파크|문화재단', '공공기관형 명칭 및 지역 출연기관'],
+  ['A', 42, '삼성|LG|네이버|카카오', '주요 대기업·대형 플랫폼·금융그룹'],
+  ['B', 32, '국립대학교|대학교|대학원|전문대학|산학협력단|한국.*협회|방송사|신문사', '대학·학회·전문협회·주요 언론'],
+  ['B', 28, '재단법인|사단법인|협회|학회|연합회', '법인격이 확인되는 비영리·전문단체'],
+  ['C', 16, '㈜|\\(주\\)|주식회사|유한회사|법인|협동조합|연구소|센터|위원회|협의회|재단|기업|컴퍼니|코리아|KOREA', '일반 법인·기업·민간조직']
+];
+
+function seed(env) {
+  const ss = env.ss;
+  // 설정 (사용자가 바꾼 값 포함)
+  const settings = ss.insertSheet('설정');
+  settings.getRange('A4:C4').setValues([['수집·안정성 설정', '값', '설명']]);
+  const base = [
+    ['소스별 최대 페이지', 35], ['페이지당 항목', 30], ['전체 HTTP 요청 상한', 95], ['최대 실행시간(초)', 260],
+    ['목록 요청 간격(ms)', 350], ['상세 요청 간격(ms)', 650], ['실패 재시도 횟수', 2], ['재시도 기본지연(ms)', 1000],
+    ['상세 보강 사용', true], ['실행당 상세 최대건수', 16], ['상세확인 D-Day 기준', 20], ['최소 건강 수집건수', 50],
+    ['수집량 급감 경고비율', 0.65], ['최대 D-Day', 60], ['긴급 최대 D-Day', 5], ['접수중만', true],
+    ['응모대상 허용어', '제한없음,일반인'], ['응모대상 미확인 검토', true], ['추천 허용 최저 주최등급', 'C'],
+    ['검토 필요 사용', true], ['알림 이메일', ''], ['알림 최소 점수', 430], ['매일 실행 시각', 7], ['첫 실행 신규 알림', false]
+  ];
+  settings.getRange(5, 1, base.length, 3).setValues(base.map(r => [r[0], r[1], '설명']));
+  settings.getRange('E5:G8').setValues([[1, '사진·영상', 400], [2, '아이디어·창업·마케팅·네이밍', 300], [3, '디자인·그림·웹툰', 200], [4, '문학·학술', 100]]);
+  settings.getRange('I5:J7').setValues([['AI', 45], ['영상', 38], ['숏폼', 38]]);
+  settings.getRange(5, 12, USER_HOSTS.length, 4).setValues(USER_HOSTS);
+
+  // 전체 수집 (V3.0, 28열) — 실제 시트의 꼬리말 섞인 값
+  const master = ss.insertSheet('전체 수집');
+  master.insertColumnsAfter(26, 4);
+  master.getRange(1, 1, 1, V30_MASTER.length).setValues([V30_MASTER]);
+  const legacy = [
+    { id: '545061', title: '서울 로컬브랜드 AI 숏폼 공모전', host: '명지전문대학', target: '일반인, 대학생', end: 10, benefit: '총 상금 200만원 접수처 본 정보는', ai: '내) ○ 지원자격 - AI와 콘텐츠 제작·마케팅에 관심 있는 학생 및 일반인 누구나 (개인 또는 팀) ○ 접수방법 …', summary: '일반인, 대학생 | 총 상금 200만원 접수처 본 정보는 | 내) ○ 지원자격 … 목록으로 공모전 배너 단가안내 서비스이용약관 책임의 한계와 법적 고지', checked: '확인', memo: '' },
+    { id: '545065', title: '건강보험을 RE:BOOM 하라! 공모전', host: '국민건강보험공단', target: '제한없음', end: 3, benefit: '총 상금 840만원(6개작) 접수처 본 정보는', ai: '출(PDF 변환 파일 포함) … AI 활용 여부 표기 …', summary: '제한없음 | 총 상금 840만원(6개작) 접수처 본 정보는 | …', checked: '확인', memo: '' },
+    { id: '700005', title: '제6회 예시 포스터 디자인 공모전', host: '한국예시협회', target: '일반인', end: 7, benefit: '상금 30만원 접수처 본 정보는', ai: '', summary: '일반인 | 상금 30만원 접수처 본 정보는', checked: '확인', memo: '전체 수집 메모' },
+    { id: '600005', title: '목록에서 잠깐 빠진 영상 공모전', host: '한국예시협회', target: '일반인', end: 20, benefit: '상금 100만원', ai: '', summary: '', checked: '미확인', memo: '빠져도 남아야 함' },
+    { id: '600006', title: '이미 끝난 공모전', host: '한국예시협회', target: '일반인', end: -2, benefit: '', ai: '', summary: '', checked: '미확인', memo: '' }
+  ];
+  legacy.forEach((l, i) => {
+    const values = V30_MASTER.map(h => ({
+      'D-Day': `D-${l.end}`, '분류결과': '추천', '진행상황': '접수중', '활동분야': '사진·영상', '제목': l.title, '주최': l.host,
+      '주최등급': 'B', '응모대상': l.target, '접수마감': new Date(today.getTime() + l.end * DAY), '상금·혜택': l.benefit,
+      'AI 조건': l.ai, '저작권 주의': '', '제외·검토사유': '', '주요키워드': '영상', '추천점수': 500, '신규': '', '발견소스': '대학생·일반인',
+      '상세확인': l.checked, '최초발견': new Date(today.getTime() - 5 * DAY), '최종확인': new Date(today.getTime() - 1 * DAY),
+      '원문링크': 'https://www.all-con.co.kr/view/contest/' + l.id, '원본카테고리': '', '원본상태': '', '주최판단근거': '',
+      '상세요약': l.summary, '메모': l.memo, '데이터해시': 'legacyhash' + i, '올콘ID': l.id
+    }[h]));
+    master.getRange(2 + i, 1, 1, values.length).setValues([values]);
+  });
+
+  // 추천 탭 (V3.0, 20열 + U1에 남은 '올콘ID')
+  const rec = ss.insertSheet('추천 공모전');
+  rec.getRange(1, 1, 1, 21).setValues([V30_LIST.concat(['올콘ID'])]);
+  [['545061', ''], ['545065', '작년 수상작 확인'], ['700005', '목록 탭 메모(무시돼야 함)']].forEach(([id, memo], i) => {
+    const values = V30_LIST.map(h => (h === '올콘ID' ? id : h === '메모' ? memo : h === '제목' ? 'x' : ''));
+    rec.getRange(2 + i, 1, 1, values.length).setValues([values]);
+  });
+  // 전체 수집 700005 메모는 '전체 수집 메모', 목록 탭은 다른 값 → 기준값이 없는 첫 실행에선 목록 탭 값이 반영되는 게 정상
+  env.docProps.setProperty('CONTEST_RADAR_SCHEMA', '3.0');
+}
+
+/* ---------- 실행 ---------- */
+const env = createEnv({ fetch: fetchFake });
+seed(env);
+const ctx = vm.createContext(Object.assign({}, env, { Date, Math, JSON, Map, Set, Object, Array, String, Number, RegExp, Error, isNaN }));
+vm.runInContext(SCRIPT, ctx, { filename: 'ContestRadar.gs' });
+
+const ss = env.ss;
+const results = [];
+function check(name, fn) {
+  try { fn(); results.push(['PASS', name]); } catch (e) { results.push(['FAIL', name, e.message]); }
+}
+const master = () => ss.raw('전체 수집').rowsAsObjects();
+const masterById = id => master().find(r => String(r['올콘ID']) === id);
+const listRows = name => ss.raw(name).rowsAsObjects();
+
+// 1회차 수집 (V3.0 → V3.1 첫 실행)
+ctx.runContestRadarV3();
+const log1 = ss.raw('실행 로그').rowsAsObjects().pop();
+console.log('1회차 로그:', log1['결과'], '|', log1['메시지']);
+console.log('토스트:', ss.toasts.slice(-1)[0]);
+
+check('전체 수집 머리글 32열 · 메모 기준값 숨김', () => {
+  const h = ss.raw('전체 수집');
+  assert.strictEqual(h.get(1, 32), '메모 기준값');
+  assert.strictEqual(h.get(1, 31), '앱으로');
+  assert.ok(h.hidden.has(32));
+});
+check('설정 값 보존 (응모대상 허용어 · 키워드)', () => {
+  const s = ss.raw('설정');
+  const keys = s.rowsAsObjects();
+  assert.strictEqual(s.get(21, 2), '제한없음,일반인');
+  assert.strictEqual(s.get(7, 9), '숏폼');
+  assert.ok(!keys.find(() => false));
+});
+check('새 설정 3개 아래에 추가', () => {
+  const s = ss.raw('설정');
+  assert.strictEqual(s.get(29, 1), '상세 재확인 간격(일)');
+  assert.strictEqual(s.get(31, 1), '미수집 항목 보존(일)');
+});
+check('주최 패턴: 정당 맨 위, 새 행은 C 앞, 광역도 중복 추가 없음', () => {
+  const s = ss.raw('설정');
+  assert.strictEqual(s.get(5, 12), '검토');
+  const rows = [];
+  for (let r = 5; r < 20; r++) if (s.get(r, 14)) rows.push([s.get(r, 12), s.get(r, 15)]);
+  const cAt = rows.findIndex(r => r[0] === 'C');
+  assert.ok(rows.slice(0, cAt).some(r => /기초지자체/.test(r[1])));
+  assert.ok(rows.slice(0, cAt).some(r => /언론/.test(r[1])));
+  assert.strictEqual((s.get(7, 14).match(/충청남도\$/g) || []).length, 1);
+});
+check('주최등급: 상주시 S · 충청남도 S · 정당 검토 · 해운대구 S · 부산 해운대구 S · 한샘가구 비S · (주)다시 C', () => {
+  const g = id => masterById(id)['주최등급'];
+  assert.strictEqual(g('600001'), 'S');
+  assert.strictEqual(g('600002'), 'S');
+  assert.strictEqual(g('600003'), '검토');
+  assert.strictEqual(g('600010'), 'S');
+  assert.strictEqual(g('600012'), 'S');
+  assert.notStrictEqual(g('600011'), 'S');
+  assert.strictEqual(g('600013'), 'C');
+});
+check('상세 대상 확인 → 추천으로 다시 판정 (상주시, 목록 대상 비어 있음)', () => {
+  const r = masterById('600001');
+  assert.strictEqual(r['응모대상'], '일반인, 누구나');
+  assert.strictEqual(r['분류결과'], '추천');
+});
+check('상세 파서: 상금 꼬리말 없음 · AI 필수 · 저작권 분류 · 하단 문구 없음 · 공식링크', () => {
+  const r = masterById('545061');
+  assert.strictEqual(r['상금·혜택'], '총 상금 200만원');
+  assert.ok(/^\[필수\] /.test(r['AI 조건']), r['AI 조건']);
+  assert.ok(/생성형 AI를 활용해/.test(r['AI 조건']));
+  assert.strictEqual(r['저작권 주의'].split(']')[0], '[2차 활용·초상권·침해 책임');
+  assert.ok(!/목록으로|서비스이용약관|본 정보는/.test(r['상세요약']), r['상세요약'].slice(-80));
+  assert.ok(/^○ 공모 개요/.test(r['상세요약']));
+  assert.strictEqual(r['공식링크'], 'https://forms.gle/exampleForm1');
+});
+check('AI 표기 조건 · AI 금지 · 주최 귀속', () => {
+  assert.ok(/^\[허용·표기\] 제출 PPT/.test(masterById('545065')['AI 조건']), masterById('545065')['AI 조건']);
+  assert.strictEqual(masterById('545065')['공식링크'], 'https://www.example.or.kr/contest');
+  assert.ok(/^\[금지\]/.test(masterById('600004')['AI 조건']), masterById('600004')['AI 조건']);
+  assert.ok(/주최 귀속/.test(masterById('600004')['저작권 주의']), masterById('600004')['저작권 주의']);
+  assert.ok(/주최 귀속·2차 활용/.test(masterById('600001')['저작권 주의']), masterById('600001')['저작권 주의']);
+});
+check('상세 최대 16건 · 상세확인시각 기록', () => {
+  const log = ss.raw('실행 로그').rowsAsObjects().pop();
+  assert.ok(log['상세요청'] <= 16);
+  assert.ok(masterById('545061')['상세확인시각'] instanceof Date);
+});
+check('목록에서 빠진 접수중 항목 보존 · 끝난 항목 삭제', () => {
+  const kept = masterById('600005');
+  assert.ok(kept);
+  assert.strictEqual(kept['분류결과'], '미수집');
+  assert.strictEqual(kept['메모'], '빠져도 남아야 함');
+  assert.ok(!masterById('600006'));
+});
+check('목록 탭 메모 반영 (첫 실행: 기준값 없음 → 목록 값 채택)', () => {
+  assert.strictEqual(masterById('545065')['메모'], '작년 수상작 확인');
+  assert.strictEqual(masterById('545065')['메모 기준값'], '작년 수상작 확인');
+  const inList = listRows('추천 공모전').find(r => String(r['올콘ID']) === '545065');
+  assert.strictEqual(inList['메모'], '작년 수상작 확인');
+});
+check('추천 탭 U1 = 앱으로 · 데이터 행만 체크박스', () => {
+  const s = ss.raw('추천 공모전');
+  assert.strictEqual(s.get(1, 21), '앱으로');
+  const last = s.getLastRow();
+  assert.strictEqual(s.validation.get('2,21').kind, 'checkbox');
+  assert.ok(!s.validation.has(`${last + 1},21`));
+  assert.strictEqual(s.get(2, 21), false);
+});
+check('변경 감지: 옛 형식 값 때문에 생긴 기록 없음', () => {
+  const changes = ss.raw('변경 감지') ? ss.raw('변경 감지').rowsAsObjects() : [];
+  const noisy = changes.filter(c => ['상금·혜택', 'AI 조건'].includes(c['변경항목']));
+  assert.strictEqual(noisy.length, 0, JSON.stringify(noisy.slice(0, 2)));
+});
+
+/* ---------- 체크 → 앱 전송 ---------- */
+function rowOf(tab, id) { return listRows(tab).find(r => String(r['올콘ID']) === id); }
+function tabsWith(id) {
+  return ss.sheets.filter(s => s.get(1, 21) === '앱으로' && rowOf(s.name, id)).map(s => s.name);
+}
+function tick(tab, id, value) {
+  const s = ss.getSheetByName(tab);
+  const r = rowOf(tab, id).__row;
+  s.getRange(r, 21).setValue(value);
+  return s.getRange(r, 21);
+}
+const queue = () => ss.raw('앱 전송').rowsAsObjects();
+const qOf = id => queue().find(r => String(r['올콘ID']) === id);
+const TOKEN = (() => { ctx.showAppToken(); return env.scriptProps.getProperty('APP_TOKEN'); })();
+const get = params => JSON.parse(ctx.doGet({ parameter: Object.assign({ token: TOKEN }, params) }).getContent());
+const post = body => JSON.parse(ctx.doPost({ parameter: {}, postData: { contents: JSON.stringify(Object.assign({ token: TOKEN }, body)) } }).getContent());
+
+check('onEdit: 추천 탭 체크 → 앱 전송 대기 + 다른 탭 체크 맞춤', () => {
+  const range = tick('추천 공모전', '545061', true);
+  ctx.onEdit({ range, source: ss });
+  assert.strictEqual(qOf('545061')['상태'], '대기');
+  const other = rowOf('사진·영상', '545061') || rowOf('아이디어·마케팅', '545061');
+  assert.ok(other, '다른 탭에도 있어야 함');
+  assert.strictEqual(other['앱으로'], true);
+});
+check('onEdit: 수집 중(잠금 못 얻음) → 기록만 남김', () => {
+  const tab = tabsWith('600001')[0];
+  assert.ok(tab, '600001이 목록 탭에 있어야 함');
+  env.lockState.busyForOthers = true;
+  try {
+    const range = tick(tab, '600001', true);
+    ctx.onEdit({ range, source: ss });
+  } finally {
+    env.lockState.busyForOthers = false;
+  }
+  assert.ok(!qOf('600001'));
+  assert.ok(env.scriptProps.getProperty('APPQ_600001'));
+});
+check('토큰 없으면 거절', () => {
+  const res = JSON.parse(ctx.doGet({ parameter: { token: 'wrong', action: 'status' } }).getContent());
+  assert.strictEqual(res.error, 'unauthorized');
+});
+check('status', () => {
+  const res = get({ action: 'status' });
+  assert.ok(res.ok);
+  assert.strictEqual(res.version, '3.1');
+  assert.strictEqual(res.pending, 1);
+});
+check('아이패드처럼 onEdit 없이 체크만 → pending 때 거둠', () => {
+  tick('사진·영상', '600002', true); // onEdit 호출 안 함
+  const res = get({ action: 'pending' });
+  assert.ok(res.ok && res.harvested);
+  const ids = res.items.map(i => i.id).sort();
+  assert.deepStrictEqual(ids, ['545061', '600001', '600002']);
+  const a = res.items.find(i => i.id === '545061');
+  assert.strictEqual(a.ai.label, '필수');
+  assert.deepStrictEqual(a.copyright.labels, ['2차 활용', '초상권', '침해 책임']);
+  assert.strictEqual(a.officialUrl, 'https://forms.gle/exampleForm1');
+  assert.strictEqual(a.dday, 10);
+  assert.ok(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\+09:00$/.test(a.app.checkedAt), a.app.checkedAt);
+  assert.ok(!env.scriptProps.getProperty('APPQ_600001'));
+});
+check('ack(POST만) → 앱에 있음 · 체크 꺼짐 · 연두색', () => {
+  assert.strictEqual(get({ action: 'ack', ids: '545061' }).error, 'use_post');
+  const res = post({ action: 'ack', ids: ['545061'] });
+  assert.ok(res.ok);
+  assert.strictEqual(qOf('545061')['상태'], '앱에 있음');
+  const r = rowOf('추천 공모전', '545061');
+  assert.strictEqual(r['앱으로'], false);
+  assert.strictEqual(ss.raw('추천 공모전').bg.get(`${r.__row},4`), '#D9EAD3');
+  const again = get({ action: 'pending' });
+  assert.deepStrictEqual(again.items.map(i => i.id).sort(), ['600001', '600002']);
+});
+check('체크 끄기(onEdit) → 취소', () => {
+  const range = tick(tabsWith('600002')[0], '600002', false);
+  ctx.onEdit({ range, source: ss });
+  assert.strictEqual(qOf('600002')['상태'], '취소');
+});
+check('앱 전송 탭에서 상태를 손으로 대기로 → 목록 체크 켜짐', () => {
+  const q = ss.raw('앱 전송');
+  const r = qOf('600002').__row;
+  q.set(r, 3, '대기');
+  ctx.onEdit({ range: ss.getSheetByName('앱 전송').getRange(r, 3), source: ss });
+  assert.strictEqual(rowOf('사진·영상', '600002')['앱으로'], true);
+});
+check('search: 숏폼 · B등급 이상 · 앱에 없는 것', () => {
+  const res = get({ action: 'search', q: '숏폼', minGrade: 'B', notInApp: '1' });
+  assert.ok(res.ok);
+  assert.ok(res.items.every(i => ['S', 'A', 'B'].includes(i.hostGrade)));
+  assert.ok(res.items.every(i => i.id !== '545061'));
+  assert.ok(res.items.some(i => i.id === '600002'));
+  assert.ok(res.items.every(i => i.summary.length <= 300));
+});
+check('item', () => {
+  const res = get({ action: 'item', id: '600004' });
+  assert.ok(res.ok && res.item.ai.label === '금지');
+});
+
+/* ---------- 2회차: 빠른 수집 (상세 안 열기) ---------- */
+// 목록 탭 메모 수정 + 전체 수집 메모 수정이 겹치면 전체 수집이 이김
+(() => {
+  const m = ss.raw('전체 수집');
+  const r = masterById('600004').__row;
+  m.set(r, 26, '전체 수집에서 고침');
+  const rec = rowOf('사진·영상', '600004');
+  ss.raw('사진·영상').set(rec.__row, 19, '목록에서 고침');
+  const r2 = rowOf('사진·영상', '600010');
+  ss.raw('사진·영상').set(r2.__row, 19, '해운대 메모');
+})();
+const fetchCountBefore = env.fetchLog.length;
+const changesBefore2 = ss.raw('변경 감지') ? ss.raw('변경 감지').rowsAsObjects().length : 0;
+ctx.runQuickCollection();
+check('빠른 수집: 상세 요청 0 · 상세 값 유지', () => {
+  const detailCalls = env.fetchLog.slice(fetchCountBefore).filter(u => u.indexOf('/view/contest/') >= 0);
+  assert.strictEqual(detailCalls.length, 0);
+  const r = masterById('545061');
+  assert.strictEqual(r['상금·혜택'], '총 상금 200만원');
+  assert.ok(/^\[필수\]/.test(r['AI 조건']));
+  assert.strictEqual(r['공식링크'], 'https://forms.gle/exampleForm1');
+  assert.strictEqual(masterById('600001')['응모대상'], '일반인, 누구나');
+  assert.strictEqual(masterById('600001')['분류결과'], '추천');
+});
+check('빠른 수집: 옛 꼬리말 정리(상세 안 연 항목)', () => {
+  const r = masterById('700005');
+  assert.ok(!/접수처|본 정보는/.test(r['상금·혜택']), r['상금·혜택']);
+});
+check('2회차: 체크 · 연두색 다시 그림', () => {
+  const s = ss.raw('추천 공모전');
+  const a = rowOf('추천 공모전', '545061');
+  assert.strictEqual(a['앱으로'], false);
+  assert.strictEqual(s.bg.get(`${a.__row},4`), '#D9EAD3');
+  const tabs = tabsWith('600001');
+  assert.ok(tabs.length);
+  tabs.forEach(t => assert.strictEqual(rowOf(t, '600001')['앱으로'], true, t));
+});
+check('2회차: 메모 — 전체 수집 수정이 우선, 목록 탭 수정도 반영', () => {
+  assert.strictEqual(masterById('600004')['메모'], '전체 수집에서 고침');
+  assert.strictEqual(masterById('600010')['메모'], '해운대 메모');
+  assert.strictEqual(rowOf('사진·영상', '600004')['메모'], '전체 수집에서 고침');
+});
+check('2회차: 변경 감지 잡음 없음', () => {
+  const changes = ss.raw('변경 감지').rowsAsObjects().slice(changesBefore2);
+  assert.strictEqual(changes.length, 0, JSON.stringify(changes.slice(0, 3)));
+});
+
+/* ---------- 3회차: 일반 수집 — 최근 확인한 항목은 상세 다시 안 엶 ---------- */
+const before3 = env.fetchLog.length;
+ctx.runContestRadarV3();
+check('3회차: 최근 확인(긴급 제외) 항목은 상세 재요청 없음', () => {
+  const detailIds = env.fetchLog.slice(before3).filter(u => u.indexOf('/view/contest/') >= 0).map(u => u.split('/').pop());
+  assert.ok(!detailIds.includes('545061'), detailIds.join(','));
+  assert.ok(!detailIds.includes('600004'), detailIds.join(','));
+});
+check('3회차: 오늘마감 탭', () => {
+  assert.ok(rowOf('오늘 마감', '600014'));
+});
+
+/* ---------- 순수 함수 ---------- */
+check('되돌리기 준비: 버전 3.0 · 추가 열 비움', () => {
+  ctx.prepareRollbackToV30();
+  assert.strictEqual(env.docProps.getProperty('CONTEST_RADAR_SCHEMA'), '3.0');
+  assert.strictEqual(ss.raw('추천 공모전').get(1, 21), '');
+  assert.strictEqual(ss.raw('전체 수집').get(1, 29), '');
+});
+check('본 정보는 문구가 없는 페이지도 본문을 읽음', () => {
+  const d = ctx.parseDetailHtml_(detailHtml({ noDisclaimer: true, title: 't', fields: [['응모대상', '누구나']], body: '○ 주제 - 자유 ○ AI 활용 가능, 사용 도구를 신청서에 기재' }));
+  assert.ok(/^\[허용·표기\]/.test(d.aiInfo), d.aiInfo);
+  assert.ok(!/서비스이용약관/.test(d.detailSummary));
+});
+check('해시태그 · 이메일 속 AI는 규정으로 안 봄', () => {
+  assert.strictEqual(ctx.classifyAiRule_('○ 해시태그 #로컬AI공모전 ○ 문의 mail@gmail.com'), '');
+  assert.strictEqual(ctx.classifyAiRule_('OPENAI 후원 EMAIL 문의'), '');
+});
+check('AI 주제 · 언급', () => {
+  assert.ok(/^\[AI 주제\]/.test(ctx.classifyAiRule_('○ 주제 - AI 시대의 청년 일자리')));
+  assert.ok(/^\[언급\]/.test(ctx.classifyAiRule_('○ 심사위원 - AI 전문가 3인')));
+});
+check('상세 상한: 새 항목이 많으면 상한만큼만 · 마감 가까운 순', () => {
+  const items = [30, 2, 18, 9, 44, 5].map((d, i) => ({
+    id: 'cap' + i, title: '영상 공모전', keywords: '', target: '일반인', endDate: new Date(), dday: d,
+    hostGrade: 'B', _base: { fieldStatusOk: true }
+  }));
+  const config = {
+    maxDetailRequestsPerRun: 3, maxRuntimeMs: 1e9, maxTotalRequests: 100, maxRetries: 0, retryBaseDelayMs: 0,
+    detailRequestDelayMs: 0, urgentMaxDday: 5, recheckDays: 7, urgentRecheckDays: 1, detailDdayThreshold: 20
+  };
+  const runtime = { started: Date.now(), requestCount: 0, detailCount: 0, warnings: [] };
+  ctx.enrichSelectedDetails_(items, new Map(), config, runtime);
+  assert.strictEqual(runtime.detailCount, 3);
+  assert.deepStrictEqual(items.filter(i => i.enrichedThisRun).map(i => i.dday).sort((a, b) => a - b), [2, 5, 9]);
+});
+check('cleanBenefit_', () => {
+  assert.strictEqual(ctx.cleanBenefit_('총 상금 200만원 접수처 본 정보는'), '총 상금 200만원');
+  assert.strictEqual(ctx.cleanBenefit_('상금 100만원 및 홈페이지 게시'), '상금 100만원 및 홈페이지 게시');
+});
+
+const failed = results.filter(r => r[0] === 'FAIL');
+results.forEach(r => console.log(r[0] === 'PASS' ? '  ✓' : '  ✗', r[1], r[2] ? '— ' + r[2] : ''));
+console.log(`\n${results.length - failed.length}/${results.length} 통과`);
+process.exit(failed.length ? 1 : 0);
