@@ -478,6 +478,27 @@ check('상세 상한: 새 항목이 많으면 상한만큼만 · 마감 가까�
   assert.strictEqual(runtime.detailCount, 3);
   assert.deepStrictEqual(items.filter(i => i.enrichedThisRun).map(i => i.dday).sort((a, b) => a - b), [2, 5, 9]);
 });
+check('실제 시트 문장: AI 분류', () => {
+  const ai = t => (ctx.classifyAiRule_(t).match(/^\[([^\]]+)\]/) || [])[1];
+  assert.strictEqual(ai('○ 유의사항 - AI 활용 작품은 사용한 AI 서비스명과 제작 증빙 자료를 추가 제출해야 합니다.'), '허용·표기');
+  assert.strictEqual(ai('○ 공모개요 - AI를 활용한 작품부터 AI 없이 직접 제작한 디지털아트까지, 여러분만의 작품을 기다립니다.'), '허용');
+  assert.strictEqual(ai('○ 공모개요 - 우리 주변의 불편함을 발견하고, AI를 활용해 새로운 제품과 서비스의 가능성을 제안하는 대회입니다.'), 'AI 주제');
+  assert.strictEqual(ai('○ 공모 주제 - AI 부문 : KALIS 주요 사업에 AI를 접목한 업무 효율화 및 AX 방안 발굴'), 'AI 주제');
+  assert.strictEqual(ai('○ 공모 주제 - 공모 주제 : 제공되는 IP와 IP별 미션을 바탕으로 AI를 활용한 영상 제작'), '필수');
+  assert.strictEqual(ai('○ 공모분야 - 숏폼(60초 이내, AI 활용 가능)'), '허용');
+});
+check('실제 시트 문장: 저작권 — 서비스 이용 안내는 2차 활용 아님', () => {
+  assert.strictEqual(ctx.classifyCopyright_('○ 제출 - 작품 제출 후에도 12/31까지 빌더를 이용할 수 있습니다.'), '');
+  assert.ok(/2차 활용/.test(ctx.classifyCopyright_('○ 유의사항 - 출품 및 수상 콘텐츠는 주최기관의 홍보 목적으로 활용될 수 있습니다.')));
+});
+check('진단: 상세 페이지 샘플 저장', () => {
+  env.ui.promptText = '545061, 545065';
+  ctx.saveDetailSamples();
+  const d = ss.raw('진단').rowsAsObjects();
+  assert.deepStrictEqual(d.map(r => String(r['올콘ID'])), ['545061', '545065']);
+  assert.ok(/forms\.gle/.test(d[0]['현재 파서 결과']));
+  assert.ok(!/<script/i.test(d[0]['HTML 1']));
+});
 check('cleanBenefit_', () => {
   assert.strictEqual(ctx.cleanBenefit_('총 상금 200만원 접수처 본 정보는'), '총 상금 200만원');
   assert.strictEqual(ctx.cleanBenefit_('상금 100만원 및 홈페이지 게시'), '상금 100만원 및 홈페이지 게시');

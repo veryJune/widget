@@ -204,8 +204,10 @@ function createEnv(options) {
   };
 
   const ui = {
-    ButtonSet: { OK: 'OK', YES_NO: 'YES_NO' },
-    Button: { YES: 'YES', NO: 'NO' },
+    ButtonSet: { OK: 'OK', YES_NO: 'YES_NO', OK_CANCEL: 'OK_CANCEL' },
+    Button: { YES: 'YES', NO: 'NO', OK: 'OK' },
+    promptText: '',
+    prompt() { const t = this.promptText; return { getSelectedButton: () => 'OK', getResponseText: () => t }; },
     alerts: [],
     alert(...args) { this.alerts.push(args); return 'YES'; },
     createMenu() { const m = { addItem: () => m, addSeparator: () => m, addToUi: () => m }; return m; }

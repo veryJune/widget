@@ -131,6 +131,7 @@ function onOpen() {
     .addItem('앱으로 체크 → 앱 전송 탭 반영', 'syncAppChecksNow')
     .addItem('앱 연동: 토큰 보기·만들기', 'showAppToken')
     .addItem('앱 연동: 토큰 새로 만들기', 'resetAppToken')
+    .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples')
     .addSeparator()
     .addItem('기술 열 모두 접기', 'collapseTechnicalColumns')
     .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
@@ -822,9 +823,11 @@ function classifyAiRule_(text) {
 
   const FORBID = /금지|불가|불허|사용할\s*수\s*없|활용할\s*수\s*없|(?:응모|출품|접수|제출)할\s*수\s*없|허용하지\s*않|허용되지\s*않|인정하지\s*않|인정되지\s*않|제한(?!\s*(?:없|이\s*없))|배제|(?:사용|활용|이용|제작)\s*(?:시|한\s*경우|할\s*경우)\s*(?:심사\s*(?:에서\s*)?)?(?:제외|실격|탈락|불이익|수상\s*취소|무효)/;
   const REQUIRE = /(?:활용|사용|이용)\s*필수|필수\s*(?:활용|사용)|반드시\s*(?:활용|사용)|(?:AI|인공지능)[^.]{0,20}(?:을|를)?\s*(?:활용|사용|이용)(?:하여|해서|해|한)[^.]{0,70}(?:제작|창작|만든|만들|생성)/;
-  const DISCLOSE = /표기|명시|기재|밝혀|밝힐|고지|출처|워터마크|사용\s*여부|활용\s*여부/;
-  const ALLOW = /허용|가능|무관|관계\s*없|상관\s*없|제한\s*(?:없|이\s*없)|자유/;
-  const TOPIC = /주제|시대|트렌드|윤리|교육|정책|산업|기술|아이디어|활용\s*방안|서비스/;
+  const DISCLOSE = /표기|명시|기재|밝혀|밝힐|고지|출처|워터마크|사용\s*여부|활용\s*여부|증빙|서비스명|(?:툴|도구|프로그램)\s*명|사용\s*(?:내역|도구)/;
+  // 'AI 활용 작품은 … 제출', 'AI를 활용한 작품부터 AI 없이 …' 처럼 쓸 경우를 말하는 문장은 필수가 아님
+  const OPTIONAL = /(?:활용|사용|이용)(?:한|하는|된|할)?\s*(?:작품|경우|때|시)(?:은|는|에는|의|부터|도)?(?=[\s,])|(?:AI|인공지능)\s*없이|(?:AI|인공지능)[^.]{0,30}(?:도|모두)\s*(?:가능|OK|무방|허용)|있다면|선택\s*(?:사항|가능)/;
+  const ALLOW = /허용|가능(?!성)|무관|관계\s*없|상관\s*없|제한\s*(?:없|이\s*없)|자유|OK|무방/;
+  const TOPIC = /주제|부문|시대|트렌드|윤리|교육|정책|산업|기술|아이디어|활용\s*방안|서비스|에이전트|접목|창업|제품/;
 
   const pick = pattern => clauses.find(clause => pattern.test(clause));
 
@@ -833,9 +836,9 @@ function classifyAiRule_(text) {
   if (clause) {
     label = '금지';
   } else {
-    const required = pick(REQUIRE);
+    const required = clauses.find(item => REQUIRE.test(item) && !OPTIONAL.test(item));
     const disclose = pick(DISCLOSE);
-    const allowed = pick(ALLOW);
+    const allowed = pick(ALLOW) || pick(OPTIONAL);
     if (required) {
       label = disclose ? '필수·표기' : '필수';
       clause = required;
@@ -858,7 +861,7 @@ function classifyAiRule_(text) {
 
 function classifyCopyright_(text) {
   const source = String(text || '');
-  const pattern = /저작권|저작재산권|저작인격권|2차\s*적?\s*(?:저작물|활용|이용|사용|가공)|이차적|초상권|사용권|소유권|귀속|활용될\s*수|활용할\s*수\s*있|이용할\s*수\s*있|홍보\s*(?:목적|용도|자료)/g;
+  const pattern = /저작권|저작재산권|저작인격권|2차\s*적?\s*(?:저작물|활용|이용|사용|가공)|이차적|초상권|사용권|소유권|귀속|(?:작품|응모작|출품작|수상작|저작물|콘텐츠|결과물)(?:은|는|이|가|을|를)\s[^.○※]{0,50}(?:활용|이용|사용)(?:될|할|하는)|홍보\s*(?:목적|용도|자료)/g;
   const positions = [];
   let match;
   while ((match = pattern.exec(source))) positions.push(match.index);
@@ -872,7 +875,7 @@ function classifyCopyright_(text) {
   const tests = [
     ['주최 귀속', /(?:주최|주관|기관|공사|공단|재단|위원회|센터|사무국)[^.○※]{0,20}(?:에|에게|으로)?\s*(?:귀속|양도|이전)|(?:저작권|저작재산권|소유권|권리|권한)[^.○※]{0,40}(?:주최|주관)[^.○※]{0,20}(?:귀속|양도|이전|있)/],
     ['응모자 귀속', /(?:저작권|저작재산권|저작인격권)[^.○※]{0,25}(?:응모자|출품자|참가자|창작자|제작자|작가|수상자)[^.○※]{0,15}(?:귀속|있|보유)/],
-    ['2차 활용', /2차|이차적|(?:홍보|편집|수정|가공|게시|배포|전시|방송)[^.○※]{0,25}(?:활용|이용|사용)|(?:활용|이용|사용)(?:될|할)\s*수\s*있/],
+    ['2차 활용', /2차|이차적|(?:홍보|편집|수정|가공|게시|배포|전시|방송)[^.○※]{0,25}(?:활용|이용|사용)|(?:작품|응모작|출품작|수상작|저작물|콘텐츠|결과물)(?:은|는|이|가|을|를)\s[^.○※]{0,50}(?:활용|이용|사용)(?:될|할)\s*수\s*있/],
     ['초상권', /초상권/],
     ['침해 책임', /(?:침해|위반|도용|표절)[^.○※]{0,40}(?:책임|제외|취소|실격|무효|환수)/]
   ];
@@ -3535,6 +3538,95 @@ function safeEqual_(a, b) {
  *  - V3.0이 설정 탭을 초기화하지 않도록 버전 표시를 3.0으로
  *  - V3.1이 추가한 열(목록 탭 U, 전체 수집 AC~AF)을 비움
  */
+/**
+ * 진단: 올콘 상세 페이지 원본을 '진단' 탭에 저장 (파서를 실제 페이지에 맞추는 용도)
+ *  - 아이디를 쉼표로 넣거나, 비우면 최근 상세 확인한 4건
+ *  - script · style 은 빼고 저장. 다 쓰면 '진단' 탭은 지워도 됨
+ */
+function saveDetailSamples() {
+  const ss = ss_();
+  const ui = SpreadsheetApp.getUi();
+  const answer = ui.prompt(
+    '진단: 상세 페이지 샘플 저장',
+    '올콘ID를 쉼표로 넣으세요. 비우면 최근 상세 확인한 4건을 저장합니다.',
+    ui.ButtonSet.OK_CANCEL
+  );
+  if (answer.getSelectedButton() !== ui.Button.OK) return;
+
+  let ids = normalizeIds_(answer.getResponseText()).slice(0, 8);
+  if (!ids.length) {
+    const records = [];
+    readExistingMaster_(ss).forEach(record => {
+      const at = toDate_(record.detailCheckedAt);
+      if (record.detailChecked === '확인' && at) records.push([at.getTime(), String(record.id)]);
+    });
+    ids = records.sort((a, b) => b[0] - a[0]).slice(0, 4).map(item => item[1]);
+  }
+  if (!ids.length) {
+    ui.alert('저장할 공모전이 없습니다. 먼저 지금 수집을 실행하세요.');
+    return;
+  }
+
+  const CHUNK = 45000;
+  const rows = [];
+  ids.forEach(id => {
+    let html = '';
+    let note = '';
+    try {
+      const response = UrlFetchApp.fetch(RADAR3.VIEW_URL + id, {
+        method: 'get',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+          'Accept-Language': 'ko-KR,ko;q=0.9'
+        },
+        followRedirects: true,
+        muteHttpExceptions: true
+      });
+      note = 'HTTP ' + response.getResponseCode();
+      html = response.getContentText('UTF-8')
+        .replace(/<script[\s\S]*?<\/script>/gi, '')
+        .replace(/<style[\s\S]*?<\/style>/gi, '')
+        .replace(/<svg[\s\S]*?<\/svg>/gi, '')
+        .replace(/<!--[\s\S]*?-->/g, '')
+        .replace(/[ \t]+/g, ' ')
+        .replace(/\s*\n\s*/g, '\n');
+    } catch (error) {
+      note = '실패: ' + (error && error.message ? error.message : String(error));
+    }
+
+    let parsed = '';
+    try {
+      const detail = parseDetailHtml_(html);
+      parsed = JSON.stringify({
+        officialUrl: detail.officialUrl,
+        detailTarget: detail.detailTarget,
+        benefit: detail.benefit,
+        aiInfo: detail.aiInfo,
+        copyrightInfo: detail.copyrightInfo
+      });
+    } catch (error) {
+      parsed = '파싱 실패: ' + error.message;
+    }
+
+    const chunks = [];
+    for (let i = 0; i < html.length && chunks.length < 6; i += CHUNK) chunks.push(html.slice(i, i + CHUNK));
+    rows.push([id, new Date(), note, html.length, parsed].concat(chunks));
+    safeSleep_(500);
+  });
+
+  const width = Math.max.apply(null, rows.map(row => row.length));
+  const sheet = getOrCreateSheet_('진단', ss);
+  sheet.clear();
+  const header = ['올콘ID', '저장시각', '응답', 'HTML 길이', '현재 파서 결과'];
+  for (let i = header.length; i < width; i++) header.push('HTML ' + (i - 4));
+  if (sheet.getMaxColumns() < width) sheet.insertColumnsAfter(sheet.getMaxColumns(), width - sheet.getMaxColumns());
+  sheet.getRange(1, 1, 1, width).setValues([header]);
+  sheet.getRange(2, 1, rows.length, width).setValues(
+    rows.map(row => row.concat(new Array(width - row.length).fill('')))
+  );
+  ss.toast(`${rows.length}건 저장 — '진단' 탭`, '진단', 6);
+}
+
 function prepareRollbackToV30() {
   const ss = ss_();
   PropertiesService.getDocumentProperties().setProperty('CONTEST_RADAR_SCHEMA', '3.0');
