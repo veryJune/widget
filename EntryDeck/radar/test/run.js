@@ -35,7 +35,7 @@ const DETAILS = {
     title: '서울 로컬브랜드 AI 숏폼 공모전',
     fields: [['분야', '사진·영상'], ['응모대상', '일반인, 대학생'], ['주최', '명지전문대학'],
       ['접수기간', `2026-11-20 ~ ${ymd(10)}`], ['시상내역', '총 상금 200만원'],
-      ['접수처', '<a href="https://forms.gle/exampleForm1" target="_blank"><img src="/img/go.png"></a>']],
+      ['', '<ul class="contest_button_wrap clearfix"><li><a href="https://forms.gle/exampleForm1?utm_source=allcon&utm_medium=referral" target="_blank" title="접수처로 이동" class="cl_web"><button class=\'btn_orange homepage\'><span>접수처</span></button></a></li><li><a href="#" onclick="shareSNS(\'facebook\',\'x\',\'https://www.all-con.co.kr/view/contest/545061\')">f</a></li></ul>']],
     body: '○ 공모 개요 - 지역 로컬 브랜드를 알리는 숏폼 ○ 지원자격 - AI와 콘텐츠 제작·마케팅에 관심 있는 학생 및 일반인 누구나 (개인 또는 팀) ○ 접수방법 - 1. 제공된 제품 에셋과 생성형 AI를 활용해 15~60초 세로형 (9:16, 1080×1920px) 숏폼 영상(MP4) 제작 - 2. 본인 인스타그램(릴스) 또는 유튜브(쇼츠) 계정에 전체공개로 업로드 ※ 필수 해시태그: #서울로컬브랜드AI공모전 #예시학교 ○ 시상내역 * 총 200만원 - 대상(1) 100만원 ○ 혜택 - 1:1 멘토링 지원 ○ 유의사항 - 순수 창작물이어야 하며, 음원·폰트·초상권 등 제3자의 저작권을 침해하거나 허위·과장 표현 사용 시 심사에서 제외됩니다. - 출품 및 수상 콘텐츠는 주최기관 및 참여 로컬 브랜드의 홍보 목적으로 활용될 수 있습니다. ○ 문의 - ☏ 문의처: 운영사무국 (이메일: office@example.com / 전화: 010-0000-0000)'
   }),
   '545065': detailHtml({
@@ -486,6 +486,7 @@ check('실제 시트 문장: AI 분류', () => {
   assert.strictEqual(ai('○ 공모 주제 - AI 부문 : KALIS 주요 사업에 AI를 접목한 업무 효율화 및 AX 방안 발굴'), 'AI 주제');
   assert.strictEqual(ai('○ 공모 주제 - 공모 주제 : 제공되는 IP와 IP별 미션을 바탕으로 AI를 활용한 영상 제작'), '필수');
   assert.strictEqual(ai('○ 공모분야 - 숏폼(60초 이내, AI 활용 가능)'), '허용');
+  assert.strictEqual(ai('○ 공모분야 - 인공지능(AI) 부문: AI를 활용하여 제작한 작품. AI로 제작한 뒤 직접 수정하거나 다듬은 작품도 포함 - 일반 부문: AI 없이 제작한 작품'), '허용');
 });
 check('실제 시트 문장: 저작권 — 서비스 이용 안내는 2차 활용 아님', () => {
   assert.strictEqual(ctx.classifyCopyright_('○ 제출 - 작품 제출 후에도 12/31까지 빌더를 이용할 수 있습니다.'), '');
@@ -498,6 +499,28 @@ check('진단: 상세 페이지 샘플 저장', () => {
   assert.deepStrictEqual(d.map(r => String(r['올콘ID'])), ['545061', '545065']);
   assert.ok(/forms\.gle/.test(d[0]['현재 파서 결과']));
   assert.ok(!/<script/i.test(d[0]['HTML 1']));
+});
+check('주최 패턴 2차 보강: 이미 3.1을 적용한 설정에도 빠진 줄만 추가', () => {
+  const rows = ctx.baseHostPatterns_();
+  const first = ctx.migrateHostRows_(rows).rows.filter(r => r[3] !== '광역 자치경찰위원회' && r[3] !== '금융기관(은행 · 보증공사)');
+  const second = ctx.migrateHostRows_(first);
+  assert.ok(second.changed);
+  const cAt = second.rows.findIndex(r => r[0] === 'C');
+  const at = label => second.rows.findIndex(r => r[3] === label);
+  assert.ok(at('광역 자치경찰위원회') >= 0 && at('광역 자치경찰위원회') < cAt);
+  assert.ok(at('금융기관(은행 · 보증공사)') >= 0 && at('금융기관(은행 · 보증공사)') < cAt);
+  assert.strictEqual(ctx.migrateHostRows_(second.rows).changed, false);
+  const pats = second.rows.map(r => ({ grade: r[0], score: r[1], pattern: r[2], description: r[3] }));
+  assert.strictEqual(ctx.classifyHostTrust_('충청남도자치경찰위원회', pats).grade, 'S');
+  assert.strictEqual(ctx.classifyHostTrust_('KB국민은행 · HUG…', pats).grade, 'A');
+  assert.strictEqual(ctx.classifyHostTrust_('종근당', pats).grade, '검토');
+});
+check('파서 차수가 바뀌면 그 전에 읽은 상세는 다시 읽음', () => {
+  const old = new Map([['p1', { detailChecked: '확인', detailCheckedAt: new Date(Date.now() - 3600000) }]]);
+  const item = { id: 'p1', title: '공모전', keywords: '', target: '일반인', endDate: new Date(), dday: 30, hostGrade: 'B', _base: { fieldStatusOk: true } };
+  const base = { urgentMaxDday: 5, recheckDays: 7, urgentRecheckDays: 1, detailDdayThreshold: 20 };
+  assert.strictEqual(ctx.shouldEnrichDetail_(item, old, Object.assign({ parserSince: 0 }, base)), false);
+  assert.strictEqual(ctx.shouldEnrichDetail_(item, old, Object.assign({ parserSince: Date.now() - 60000 }, base)), true);
 });
 check('cleanBenefit_', () => {
   assert.strictEqual(ctx.cleanBenefit_('총 상금 200만원 접수처 본 정보는'), '총 상금 200만원');

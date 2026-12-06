@@ -26,6 +26,10 @@
 
 const RADAR3 = {
   VERSION: '3.1',
+  // 주최 패턴 보강 차수 — 올리면 다음 수집 때 설정 탭에 빠진 줄만 추가
+  HOST_PATTERN_REV: '3.1-2',
+  // 상세 파서 차수 — 올리면 그 전에 읽은 상세는 재확인 간격과 관계없이 차례로 다시 읽음
+  PARSER_REV: '3.1-2',
   API_URL: 'https://www.all-con.co.kr/page/ajax.contest_list.php',
   VIEW_URL: 'https://www.all-con.co.kr/view/contest/',
   TZ: 'Asia/Seoul',
@@ -534,7 +538,9 @@ function shouldEnrichDetail_(item, existing, config) {
 
   // 최근에 확인한 항목은 다시 열지 않음 (긴급은 더 자주)
   const checkedAt = old ? toDate_(old.detailCheckedAt) : null;
-  if (old && old.detailChecked === '확인' && checkedAt) {
+  // 파서가 바뀌기 전에 읽은 상세는 다시 읽어야 함
+  const staleParser = Boolean(checkedAt) && checkedAt.getTime() < (config.parserSince || 0);
+  if (old && old.detailChecked === '확인' && checkedAt && !staleParser) {
     const ageDays = (Date.now() - checkedAt.getTime()) / 86400000;
     const limit = urgent ? config.urgentRecheckDays : config.recheckDays;
     if (ageDays < limit) return false;
@@ -551,7 +557,7 @@ function shouldEnrichDetail_(item, existing, config) {
   const keywordHit = /(ai|인공지능|생성형|영상|사진|디자인|숏폼)/i.test(
     `${item.title} ${item.keywords}`
   );
-  const neverParsedV31 = Boolean(old) && !checkedAt;
+  const neverParsedV31 = Boolean(old) && (!checkedAt || staleParser);
 
   return isNew || nearDeadline || missingInfo || keywordHit || neverParsedV31;
 }
@@ -825,7 +831,7 @@ function classifyAiRule_(text) {
   const REQUIRE = /(?:활용|사용|이용)\s*필수|필수\s*(?:활용|사용)|반드시\s*(?:활용|사용)|(?:AI|인공지능)[^.]{0,20}(?:을|를)?\s*(?:활용|사용|이용)(?:하여|해서|해|한)[^.]{0,70}(?:제작|창작|만든|만들|생성)/;
   const DISCLOSE = /표기|명시|기재|밝혀|밝힐|고지|출처|워터마크|사용\s*여부|활용\s*여부|증빙|서비스명|(?:툴|도구|프로그램)\s*명|사용\s*(?:내역|도구)/;
   // 'AI 활용 작품은 … 제출', 'AI를 활용한 작품부터 AI 없이 …' 처럼 쓸 경우를 말하는 문장은 필수가 아님
-  const OPTIONAL = /(?:활용|사용|이용)(?:한|하는|된|할)?\s*(?:작품|경우|때|시)(?:은|는|에는|의|부터|도)?(?=[\s,])|(?:AI|인공지능)\s*없이|(?:AI|인공지능)[^.]{0,30}(?:도|모두)\s*(?:가능|OK|무방|허용)|있다면|선택\s*(?:사항|가능)/;
+  const OPTIONAL = /(?:활용|사용|이용)(?:한|하는|된|할)?\s*(?:작품|경우|때|시)(?:은|는|에는|의|부터|도)?(?=[\s,])|(?:AI|인공지능)\s*없이|(?:AI|인공지능)[^.]{0,30}(?:도|모두)\s*(?:가능|OK|무방|허용)|있다면|선택\s*(?:사항|가능)|부문\s*[:：]/;
   const ALLOW = /허용|가능(?!성)|무관|관계\s*없|상관\s*없|제한\s*(?:없|이\s*없)|자유|OK|무방/;
   const TOPIC = /주제|부문|시대|트렌드|윤리|교육|정책|산업|기술|아이디어|활용\s*방안|서비스|에이전트|접목|창업|제품/;
 
@@ -838,7 +844,10 @@ function classifyAiRule_(text) {
   } else {
     const required = clauses.find(item => REQUIRE.test(item) && !OPTIONAL.test(item));
     const disclose = pick(DISCLOSE);
-    const allowed = pick(ALLOW) || pick(OPTIONAL);
+    const allowed = pick(ALLOW);
+    const topic = pick(TOPIC);
+    const optional = pick(OPTIONAL);
+    const optionalMaking = clauses.find(item => OPTIONAL.test(item) && /제작|작품|창작|출품/.test(item));
     if (required) {
       label = disclose ? '필수·표기' : '필수';
       clause = required;
@@ -848,8 +857,15 @@ function classifyAiRule_(text) {
     } else if (allowed) {
       label = '허용';
       clause = allowed;
-    } else if ((clause = pick(TOPIC))) {
+    } else if (optionalMaking) {
+      label = '허용';
+      clause = optionalMaking;
+    } else if (topic) {
       label = 'AI 주제';
+      clause = topic;
+    } else if (optional) {
+      label = '허용';
+      clause = optional;
     } else {
       label = '언급';
       clause = clauses[0];
@@ -902,6 +918,18 @@ function extractOfficialUrl_(html, headText) {
   const raw = String(html || '');
   const disclaimer = raw.indexOf('본 정보는');
 
+  // 올콘 상세: 정보표 아래 [접수처] 버튼 = <a href="…" title="접수처로 이동" class="cl_web">
+  const anchorPattern = /<a\b[^>]*>/gi;
+  let anchor;
+  while ((anchor = anchorPattern.exec(raw))) {
+    const tag = anchor[0];
+    if (!/class\s*=\s*["'][^"']*\bcl_web\b|title\s*=\s*["'][^"']*(?:접수처|홈페이지)/i.test(tag)) continue;
+    const href = tag.match(/href\s*=\s*["']([^"']+)["']/i);
+    if (!href) continue;
+    const url = cleanOfficialUrl_(decodeEntities_(href[1]).trim());
+    if (isOfficialUrlCandidate_(url)) return url;
+  }
+
   for (const label of ['접수처', '홈페이지', '접수 페이지']) {
     let from = 0;
     for (let guard = 0; guard < 5; guard++) {
@@ -925,6 +953,16 @@ function extractOfficialUrl_(html, headText) {
 
   const inText = String(headText || '').match(/https?:\/\/[^\s"'<>]+/);
   return inText && isOfficialUrlCandidate_(inText[0]) ? inText[0] : '';
+}
+
+// 올콘이 붙인 추적용 utm_ 값만 뺌
+function cleanOfficialUrl_(url) {
+  const parts = String(url || '').split('#');
+  const q = parts[0].indexOf('?');
+  if (q < 0) return String(url || '');
+  const base = parts[0].slice(0, q);
+  const kept = parts[0].slice(q + 1).split('&').filter(pair => pair && !/^utm_/i.test(pair));
+  return base + (kept.length ? '?' + kept.join('&') : '') + (parts.length > 1 ? '#' + parts.slice(1).join('#') : '');
 }
 
 function isOfficialUrlCandidate_(url) {
@@ -1988,15 +2026,15 @@ function ensureSettingsSheet_() {
 
   if (sheet.getRange('A4').getValue() !== '수집·안정성 설정') {
     buildSettingsSheet_(sheet);
-    props.setProperty('HOST_PATTERN_MIGRATION', RADAR3.VERSION);
+    props.setProperty('HOST_PATTERN_MIGRATION', RADAR3.HOST_PATTERN_REV);
     return;
   }
 
   appendMissingSettings_(sheet);
 
-  if (props.getProperty('HOST_PATTERN_MIGRATION') !== RADAR3.VERSION) {
+  if (props.getProperty('HOST_PATTERN_MIGRATION') !== RADAR3.HOST_PATTERN_REV) {
     migrateHostPatternsInSheet_(sheet);
-    props.setProperty('HOST_PATTERN_MIGRATION', RADAR3.VERSION);
+    props.setProperty('HOST_PATTERN_MIGRATION', RADAR3.HOST_PATTERN_REV);
   }
 }
 
@@ -2185,6 +2223,16 @@ function hostPatternAdditions_() {
       '일보|신문|방송|매일경제|한국경제|연합뉴스|뉴시스|뉴스1|TV조선|채널A|아리랑TV|(?<![A-Za-z])(?:KBS|MBC|SBS|EBS|JTBC|YTN|MBN|CBS|OBS)(?![A-Za-z])',
       '언론사·방송사'
     ],
+    police: [
+      'S', 56,
+      '자치경찰위원회',
+      '광역 자치경찰위원회'
+    ],
+    finance: [
+      'A', 42,
+      '은행|주택도시보증공사|보증공사|(?<![A-Za-z])HUG(?![A-Za-z])',
+      '금융기관(은행 · 보증공사)'
+    ],
     localGov: [
       'S', 56,
       '^(?!.*(?:㈜|\\(주\\)|주식회사|유한회사|법인|협회|재단|학교|대학|센터|협동조합)).*?(?:^|[ ·,(/])(?![가-힣]*(?:연구|가구|완구|공구|도구|기구|친구|지구|도시|전시|역시)(?:$|[ ·,(/]))[가-힣]{1,5}(?:시|군|구)(?:$|[ ·,(/])',
@@ -2212,7 +2260,7 @@ function migrateHostRows_(rows) {
     changed = true;
   }
 
-  const extra = [add.institutes, add.press, add.localGov]
+  const extra = [add.police, add.finance, add.institutes, add.press, add.localGov]
     .filter(row => !out.some(existing => String(existing[3]) === row[3]))
     .map(row => row.slice());
   if (extra.length) {
@@ -2276,6 +2324,16 @@ function orderSheets_() {
  * 설정 읽기 및 기존 데이터
  * ======================================================= */
 
+// 파서 차수가 바뀐 첫 실행 시각 (이보다 먼저 읽은 상세는 다시 읽을 대상)
+function parserSince_() {
+  const props = PropertiesService.getDocumentProperties();
+  if (props.getProperty('PARSER_REV') !== RADAR3.PARSER_REV) {
+    props.setProperty('PARSER_REV', RADAR3.PARSER_REV);
+    props.setProperty('PARSER_REV_SINCE', String(Date.now()));
+  }
+  return Number(props.getProperty('PARSER_REV_SINCE') || 0);
+}
+
 function readConfig_() {
   const sheet = ss_().getSheetByName(RADAR3.SHEETS.SETTINGS);
   const base = readKeyValueBlock_(sheet, 5, 1, 80);
@@ -2305,6 +2363,7 @@ function readConfig_() {
     }));
 
   return {
+    parserSince: parserSince_(),
     maxPagesPerSource: clamp_(Number(base['소스별 최대 페이지']) || 35, 1, 80),
     pageSize: clamp_(Number(base['페이지당 항목']) || 30, 5, 100),
     maxTotalRequests: clamp_(Number(base['전체 HTTP 요청 상한']) || 95, 10, 200),
