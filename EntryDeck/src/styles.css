@@ -1,0 +1,105 @@
+@import "tailwindcss";
+
+/* ------------------------------------------------------------------
+   EntryDeck 디자인 토큰 — 다크 + 라임 (PLAN 3-6 확정)
+   바탕 #0E1014 · 강조 라임 #D4F36A · 긴급 코럴 #FF7A59 · 임박 앰버 #F2B84B · 발표 블루 #7AB8FF
+   본문 Noto Sans KR · 숫자 Space Grotesk
+------------------------------------------------------------------- */
+
+:root {
+  color-scheme: dark;
+  --bg: #0e1014;
+  --panel: #15181e;
+  --raise: #1c2028;
+  --line: #2a2f39;
+  --ink: #eceef2;
+  --mute: #9aa1ad;
+  --faint: #636a76;
+  --lime: #d4f36a;
+  --on-lime: #12150c;
+  --coral: #ff7a59;
+  --amber: #f2b84b;
+  --sky: #7ab8ff;
+  --scrim: rgba(6, 7, 10, 0.72);
+}
+
+@theme inline {
+  --color-bg: var(--bg);
+  --color-panel: var(--panel);
+  --color-raise: var(--raise);
+  --color-line: var(--line);
+  --color-ink: var(--ink);
+  --color-mute: var(--mute);
+  --color-faint: var(--faint);
+  --color-lime: var(--lime);
+  --color-on-lime: var(--on-lime);
+  --color-coral: var(--coral);
+  --color-amber: var(--amber);
+  --color-sky: var(--sky);
+  --color-scrim: var(--scrim);
+  --font-sans: 'Noto Sans KR', system-ui, -apple-system, 'Apple SD Gothic Neo', 'Malgun Gothic', sans-serif;
+  --font-num: 'Space Grotesk', 'Noto Sans KR', system-ui, sans-serif;
+}
+
+html,
+body,
+#root {
+  height: 100%;
+}
+
+body {
+  margin: 0;
+  background: var(--bg);
+  color: var(--ink);
+  font-family: var(--font-sans);
+  -webkit-font-smoothing: antialiased;
+  -webkit-tap-highlight-color: transparent;
+  /* 바탕에 아주 옅은 결 — 평평하지 않게 */
+  background-image:
+    radial-gradient(1200px 600px at 85% -10%, rgba(212, 243, 106, 0.05), transparent 60%),
+    radial-gradient(900px 500px at -10% 110%, rgba(122, 184, 255, 0.04), transparent 60%);
+  background-attachment: fixed;
+}
+
+.num {
+  font-family: var(--font-num);
+  font-feature-settings: 'tnum';
+  letter-spacing: -0.01em;
+}
+
+::selection {
+  background: rgba(212, 243, 106, 0.3);
+}
+
+:focus-visible {
+  outline: 2px solid var(--lime);
+  outline-offset: 2px;
+}
+
+/* D-DAY 깜빡임 · 분석 중 반짝임 — 미세 모션만 */
+@keyframes dday-pulse {
+  0%, 100% { opacity: 1; }
+  50% { opacity: 0.45; }
+}
+.pulse-dday {
+  animation: dday-pulse 1.6s ease-in-out infinite;
+}
+@keyframes rise {
+  from { opacity: 0; transform: translateY(6px); }
+  to { opacity: 1; transform: none; }
+}
+.rise {
+  animation: rise 0.22s ease-out both;
+}
+@media (prefers-reduced-motion: reduce) {
+  .pulse-dday, .rise { animation: none; }
+}
+
+.scroll-thin {
+  scrollbar-width: thin;
+  scrollbar-color: var(--line) transparent;
+}
+
+.safe-bottom {
+  padding-bottom: env(safe-area-inset-bottom);
+}

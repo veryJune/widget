@@ -1,0 +1,115 @@
+// EntryDeck 데이터 모양
+
+/** 6단계 상태 파이프라인 (PLAN 3-1) */
+export type Stage = 'inbox' | 'review' | 'todo' | 'doing' | 'waiting' | 'done';
+
+/** '끝' 단계의 결과 */
+export type Outcome = 'won' | 'lost' | 'gave_up' | 'missed';
+
+export type Source = 'sheet' | 'paste' | 'manual';
+
+/** 시트(레이더)에서 온 원본 — 앱은 이 값을 그대로 믿지 않고 참고 · 분석 입력으로만 씀 */
+export interface SheetSnapshot {
+  alconId: string;
+  title: string;
+  host: string;
+  hostGrade: string;
+  field: string;
+  target: string;
+  endDate: string | null; // YYYY-MM-DD
+  classification: string;
+  reason: string;
+  score: number;
+  keywords: string[];
+  benefit: string;
+  ai: { label: string; text: string };
+  copyright: { labels: string[]; text: string };
+  summary: string;
+  url: string;
+  officialUrl: string;
+  memo: string;
+  fetchedAt: string; // ISO
+}
+
+export interface Contest {
+  id: string;
+  title: string;
+  host: string;
+  /** 올콘ID — 시트에서 온 공모전의 중복 방지 키 */
+  alcon_id: string | null;
+  source: Source;
+  url: string; // 원문(올콘 등)
+  official_url: string;
+  field: string;
+  stage: Stage;
+  outcome: Outcome | null;
+  /** 접수 마감 (ISO, KST 기준으로 계산) */
+  deadline_at: string | null;
+  /** 마감 시각을 공고에서 확인했는가 (시트는 날짜만 줌) */
+  deadline_time_known: boolean;
+  announce_at: string | null;
+  prize: string;
+  next_action: string;
+  next_due: string | null; // YYYY-MM-DD
+  progress: number; // 0~100
+  memo: string;
+  sheet: SheetSnapshot | null;
+  status_changed_at: string;
+  touched_at: string;
+  created_at: string;
+  updated_at: string;
+  deleted_at: string | null;
+}
+
+export type EventKind = 'created' | 'imported' | 'stage' | 'edit' | 'note';
+
+export interface ContestEvent {
+  id: string;
+  contest_id: string;
+  kind: EventKind;
+  text: string;
+  at: string;
+}
+
+/** 레이더 API 항목 (radar/README.md 6장) */
+export interface RadarItem {
+  id: string;
+  title: string;
+  host: string;
+  hostGrade: string;
+  field: string;
+  target: string;
+  endDate: string | null;
+  dday: number | null;
+  status: string;
+  classification: string;
+  reason: string;
+  score: number;
+  keywords: string[];
+  isNew: boolean;
+  benefit: string;
+  ai: { label: string; text: string };
+  copyright: { labels: string[]; text: string };
+  summary: string;
+  url: string;
+  officialUrl: string;
+  memo: string;
+  firstSeen: string | null;
+  lastSeen: string | null;
+  detailChecked: string;
+  detailCheckedAt: string | null;
+  missing: boolean;
+  app: { status: string; tab: string; checkedAt: string | null; ackAt: string | null; memo: string } | null;
+}
+
+export interface RadarStatus {
+  ok: boolean;
+  version: string;
+  lastRun: string | null;
+  health: string;
+  warnings: string;
+  collected: number;
+  pending: number;
+  inApp: number;
+  now: string;
+}

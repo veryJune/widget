@@ -1,0 +1,340 @@
+// 모든 상태와 동작 — 화면은 여기만 부름
+import { create } from 'zustand';
+import type { Contest, ContestEvent, EventKind, Outcome, RadarItem, RadarStatus, Stage } from './types';
+import { backend, type Session } from './lib/backend';
+import { planImport } from './lib/fromSheet';
+import { sheetApi, type SearchFilter } from './lib/sheetApi';
+import { OUTCOME_LABEL, STAGE_LABEL } from './lib/stages';
+import { uid } from './lib/util';
+
+export type View = 'today' | 'board' | 'inbox' | 'schedule';
+type SaveState = 'saved' | 'saving' | 'error';
+
+export interface Toast {
+  id: string;
+  text: string;
+  tone: 'info' | 'error';
+}
+
+interface SheetState {
+  status: RadarStatus | null;
+  statusError: string;
+  pulling: boolean;
+  lastPullAt: string | null;
+  lastPullMessage: string;
+  search: RadarItem[] | null;
+  searchTotal: number;
+  searching: boolean;
+}
+
+interface State {
+  ready: boolean;
+  session: Session | null;
+  contests: Contest[];
+  view: View;
+  selectedId: string | null;
+  saveState: SaveState;
+  toasts: Toast[];
+  sheet: SheetState;
+
+  init(): Promise<void>;
+  signIn(email: string, password: string): Promise<void>;
+  signOut(): Promise<void>;
+
+  setView(v: View): void;
+  select(id: string | null): void;
+  toast(text: string, tone?: Toast['tone']): void;
+  dismissToast(id: string): void;
+
+  addManual(input: { title: string; url?: string; deadline_at?: string | null }): Contest;
+  update(id: string, patch: Partial<Contest>, log?: string): void;
+  moveStage(id: string, stage: Stage, extra?: { outcome?: Outcome | null; next_action?: string; next_due?: string | null }): void;
+  remove(id: string): void;
+  restore(id: string): void;
+  loadEvents(id: string): Promise<ContestEvent[]>;
+
+  refreshSheetStatus(): Promise<void>;
+  pullFromSheet(opts?: { quiet?: boolean }): Promise<void>;
+  searchSheet(f: SearchFilter): Promise<void>;
+  importFromSheet(items: RadarItem[]): Promise<void>;
+}
+
+/* ---------- 저장 큐: 0.6초 묶어서 한 번에 ---------- */
+const dirty = new Map<string, Contest>();
+let pendingEvents: ContestEvent[] = [];
+let timer: ReturnType<typeof setTimeout> | null = null;
+
+function event(contestId: string, kind: EventKind, text: string): ContestEvent {
+  return { id: uid(), contest_id: contestId, kind, text, at: new Date().toISOString() };
+}
+
+export const useStore = create<State>((set, get) => {
+  const schedule = () => {
+    if (timer) clearTimeout(timer);
+    timer = setTimeout(flush, 600);
+  };
+
+  async function flush() {
+    timer = null;
+    if (!dirty.size && !pendingEvents.length) return;
+    const contests = [...dirty.values()];
+    const events = pendingEvents;
+    dirty.clear();
+    pendingEvents = [];
+    set({ saveState: 'saving' });
+    try {
+      await backend.saveContests(contests);
+      await backend.addEvents(events);
+      set({ saveState: dirty.size ? 'saving' : 'saved' });
+    } catch (e) {
+      // 실패한 것은 다시 큐에 넣고 잠시 뒤 재시도 (더 새 값이 있으면 그것을 유지)
+      for (const c of contests) if (!dirty.has(c.id)) dirty.set(c.id, c);
+      pendingEvents = events.concat(pendingEvents);
+      set({ saveState: 'error' });
+      get().toast(`저장하지 못했습니다 — 다시 시도합니다 (${(e as Error).message})`, 'error');
+      if (timer) clearTimeout(timer);
+      timer = setTimeout(flush, 5000);
+    }
+  }
+
+  const persist = (list: Contest[], events: ContestEvent[] = []) => {
+    for (const c of list) dirty.set(c.id, c);
+    pendingEvents.push(...events);
+    schedule();
+  };
+
+  const patchContests = (changed: Contest[]) => {
+    const map = new Map(changed.map((c) => [c.id, c]));
+    const existing = new Set(get().contests.map((c) => c.id));
+    const fresh = changed.filter((c) => !existing.has(c.id));
+    set({ contests: fresh.concat(get().contests.map((c) => map.get(c.id) || c)) });
+  };
+
+  if (typeof window !== 'undefined') {
+    window.addEventListener('beforeunload', (e) => {
+      if (dirty.size || pendingEvents.length) {
+        void flush();
+        e.preventDefault();
+      }
+    });
+  }
+
+  return {
+    ready: false,
+    session: null,
+    contests: [],
+    view: 'today',
+    selectedId: null,
+    saveState: 'saved',
+    toasts: [],
+    sheet: {
+      status: null,
+      statusError: '',
+      pulling: false,
+      lastPullAt: null,
+      lastPullMessage: '',
+      search: null,
+      searchTotal: 0,
+      searching: false,
+    },
+
+    async init() {
+      const session = await backend.session();
+      set({ session });
+      backend.onAuth((s) => {
+        set({ session: s });
+        if (!s) set({ contests: [] });
+      });
+      if (session) {
+        try {
+          set({ contests: await backend.fetchContests() });
+        } catch (e) {
+          get().toast(`불러오지 못했습니다: ${(e as Error).message}`, 'error');
+        }
+      }
+      set({ ready: true });
+    },
+
+    async signIn(email, password) {
+      const session = await backend.signIn(email, password);
+      set({ session, contests: await backend.fetchContests() });
+    },
+
+    async signOut() {
+      await flush();
+      await backend.signOut();
+      set({ session: null, contests: [], selectedId: null });
+    },
+
+    setView(view) {
+      set({ view });
+    },
+    select(selectedId) {
+      set({ selectedId });
+    },
+    toast(text, tone = 'info') {
+      const t = { id: uid(), text, tone };
+      set({ toasts: get().toasts.concat(t).slice(-4) });
+      setTimeout(() => get().dismissToast(t.id), tone === 'error' ? 7000 : 3500);
+    },
+    dismissToast(id) {
+      set({ toasts: get().toasts.filter((t) => t.id !== id) });
+    },
+
+    addManual({ title, url = '', deadline_at = null }) {
+      const at = new Date().toISOString();
+      const c: Contest = {
+        id: uid(),
+        title: title.trim() || '제목 없음',
+        host: '',
+        alcon_id: null,
+        source: 'manual',
+        url,
+        official_url: '',
+        field: '',
+        stage: 'inbox',
+        outcome: null,
+        deadline_at,
+        deadline_time_known: Boolean(deadline_at),
+        announce_at: null,
+        prize: '',
+        next_action: '',
+        next_due: null,
+        progress: 0,
+        memo: '',
+        sheet: null,
+        status_changed_at: at,
+        touched_at: at,
+        created_at: at,
+        updated_at: at,
+        deleted_at: null,
+      };
+      patchContests([c]);
+      persist([c], [event(c.id, 'created', '직접 추가')]);
+      return c;
+    },
+
+    update(id, patch, log) {
+      const old = get().contests.find((c) => c.id === id);
+      if (!old) return;
+      const at = new Date().toISOString();
+      const next = { ...old, ...patch, updated_at: at, touched_at: at };
+      patchContests([next]);
+      persist([next], log ? [event(id, 'edit', log)] : []);
+    },
+
+    moveStage(id, stage, extra = {}) {
+      const old = get().contests.find((c) => c.id === id);
+      if (!old || (old.stage === stage && extra.outcome === undefined)) return;
+      const at = new Date().toISOString();
+      const outcome = stage === 'done' ? (extra.outcome ?? old.outcome ?? null) : null;
+      const next: Contest = {
+        ...old,
+        stage,
+        outcome,
+        next_action: extra.next_action ?? old.next_action,
+        next_due: extra.next_due !== undefined ? extra.next_due : old.next_due,
+        progress: stage === 'waiting' || (stage === 'done' && outcome !== 'gave_up' && outcome !== 'missed') ? 100 : old.progress,
+        status_changed_at: at,
+        touched_at: at,
+        updated_at: at,
+      };
+      patchContests([next]);
+      const text = `${STAGE_LABEL[old.stage]} → ${STAGE_LABEL[stage]}${outcome ? ` (${OUTCOME_LABEL[outcome]})` : ''}`;
+      persist([next], [event(id, 'stage', text)]);
+    },
+
+    remove(id) {
+      const old = get().contests.find((c) => c.id === id);
+      if (!old) return;
+      const next = { ...old, deleted_at: new Date().toISOString() };
+      patchContests([next]);
+      persist([next], [event(id, 'edit', '삭제')]);
+      if (get().selectedId === id) set({ selectedId: null });
+    },
+    restore(id) {
+      const old = get().contests.find((c) => c.id === id);
+      if (!old) return;
+      const next = { ...old, deleted_at: null };
+      patchContests([next]);
+      persist([next], [event(id, 'edit', '복구')]);
+    },
+
+    async loadEvents(id) {
+      await flush();
+      return backend.fetchEvents(id);
+    },
+
+    async refreshSheetStatus() {
+      try {
+        const status = await sheetApi.status();
+        set({ sheet: { ...get().sheet, status, statusError: '' } });
+      } catch (e) {
+        set({ sheet: { ...get().sheet, statusError: (e as Error).message } });
+      }
+    },
+
+    /** 시트에서 '앱으로' 체크한 것 → 수신함. 저장이 끝난 뒤에 시트에 '앱에 있음' 표시 */
+    async pullFromSheet({ quiet = false } = {}) {
+      if (get().sheet.pulling) return;
+      set({ sheet: { ...get().sheet, pulling: true } });
+      try {
+        const res = await sheetApi.pending();
+        const plan = planImport(get().contests, res.items || []);
+        await applyPlan(plan);
+        const msg = plan.created.length
+          ? `시트에서 ${plan.created.length}건을 수신함에 넣었습니다`
+          : plan.ackIds.length
+            ? `이미 앱에 있는 ${plan.ackIds.length}건을 시트에 표시했습니다`
+            : '시트에 새로 체크한 공모전이 없습니다';
+        set({ sheet: { ...get().sheet, lastPullAt: new Date().toISOString(), lastPullMessage: res.harvested ? msg : `${msg} — ${res.message}` } });
+        if (!quiet || plan.created.length) get().toast(msg);
+      } catch (e) {
+        set({ sheet: { ...get().sheet, lastPullMessage: (e as Error).message } });
+        if (!quiet) get().toast((e as Error).message, 'error');
+      } finally {
+        set({ sheet: { ...get().sheet, pulling: false } });
+      }
+    },
+
+    async searchSheet(f) {
+      set({ sheet: { ...get().sheet, searching: true } });
+      try {
+        const res = await sheetApi.search(f);
+        set({ sheet: { ...get().sheet, search: res.items || [], searchTotal: res.total || 0 } });
+      } catch (e) {
+        get().toast((e as Error).message, 'error');
+      } finally {
+        set({ sheet: { ...get().sheet, searching: false } });
+      }
+    },
+
+    async importFromSheet(items) {
+      const plan = planImport(get().contests, items);
+      try {
+        await applyPlan(plan);
+        get().toast(`${plan.created.length}건 가져옴${plan.refreshed.length ? ` · ${plan.refreshed.length}건은 이미 있어 정보만 갱신` : ''}`);
+      } catch (e) {
+        get().toast((e as Error).message, 'error');
+      }
+    },
+  };
+
+  async function applyPlan(plan: ReturnType<typeof planImport>) {
+    if (!plan.ackIds.length) return;
+    const changed = plan.created.concat(plan.refreshed);
+    patchContests(changed);
+    const events = plan.created.map((c) => event(c.id, 'imported', `시트에서 가져옴 (올콘 ${c.alcon_id})`));
+    // 앱에 확실히 저장한 뒤에만 시트에 '앱에 있음' 표시 — 중간에 실패하면 다음 번에 다시 옴
+    for (const c of changed) dirty.delete(c.id);
+    set({ saveState: 'saving' });
+    await backend.saveContests(changed);
+    await backend.addEvents(events);
+    set({ saveState: 'saved' });
+    try {
+      await sheetApi.ack(plan.ackIds);
+    } catch (e) {
+      get().toast(`앱에는 넣었지만 시트 표시에 실패했습니다 — 다음 가져오기 때 다시 표시합니다 (${(e as Error).message})`, 'error');
+    }
+  }
+});
