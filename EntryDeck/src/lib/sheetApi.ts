@@ -49,5 +49,7 @@ export const sheetApi = {
     if (f.notInApp) q.notInApp = '1';
     return call<{ total: number; items: RadarItem[] }>('GET', q);
   },
+  /** 공고 원문 전체까지 담은 한 건 (시트가 올콘 상세를 그 자리에서 읽음) */
+  item: (id: string) => call<{ item: RadarItem }>('GET', { action: 'item', id }),
   ack: (ids: string[]) => call<{ acked: number }>('POST', null, { action: 'ack', ids }),
 };

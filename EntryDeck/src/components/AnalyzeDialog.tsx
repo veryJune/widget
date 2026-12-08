@@ -3,7 +3,9 @@ import { useEffect, useMemo, useState, type ReactNode } from 'react';
 import { Check, ClipboardPaste, Copy, ExternalLink } from 'lucide-react';
 import { buildAnalysisPrompt, missingFields, parseAnalysisReply, proposeChanges, type Analysis, type Change } from '../lib/analysis';
 import { copyText } from '../lib/clipboard';
+import { noticeOf } from '../lib/fromSheet';
 import { desktopLink } from '../lib/kickoff';
+import { sheetApi } from '../lib/sheetApi';
 import { useStore } from '../store';
 import { Button, Modal, textareaCls } from './ui';
 
@@ -40,6 +42,7 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
   const [result, setResult] = useState<{ analysis: Analysis; changes: Change[] } | null>(null);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
+  const [loading, setLoading] = useState(false);
 
   // 원문은 잠깐 멈췄을 때 저장
   useEffect(() => {
@@ -47,6 +50,25 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
     const t = setTimeout(() => update(c.id, { notice_text: notice }), 800);
     return () => clearTimeout(t);
   }, [notice]); // eslint-disable-line react-hooks/exhaustive-deps
+
+  // 시트(올콘 상세)에서 공고 원문을 직접 가져옴 — 붙여넣기 한 단계를 줄임
+  const loadFromSheet = async () => {
+    if (!c.alcon_id) return;
+    setLoading(true);
+    try {
+      const { item } = await sheetApi.item(c.alcon_id);
+      const text = noticeOf(item);
+      if (!text) toast('시트에서 공고 원문을 읽지 못했어요 — 직접 붙여 넣거나 PDF를 첨부하세요', 'error');
+      else {
+        setNotice(text);
+        toast(`공고 원문 ${text.length.toLocaleString()}자를 가져왔어요`);
+      }
+    } catch (e) {
+      toast((e as Error).message, 'error');
+    } finally {
+      setLoading(false);
+    }
+  };
 
   const prompt = useMemo(() => buildAnalysisPrompt(c, notice), [c, notice]);
   const link = desktopLink(prompt);
@@ -91,6 +113,13 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
     <div className="space-y-6">
       <Step n={1} title="공고 원문 (선택)" hint="PDF · 포스터는 Claude 대화에 파일로 첨부하는 게 더 정확해요. 그럴 땐 이 칸을 비워 두세요. 카톡 · 메일로 받은 글은 여기에 붙여 넣기.">
         <textarea className={`${textareaCls} h-[110px] text-[13px]`} value={notice} onChange={(e) => setNotice(e.target.value)} placeholder="공고문 텍스트 붙여넣기" />
+        {c.alcon_id && !notice.trim() && (
+          <div className="mt-2">
+            <Button size="sm" variant="ghost" onClick={() => void loadFromSheet()} disabled={loading}>
+              {loading ? '가져오는 중…' : '시트에서 공고 원문 가져오기'}
+            </Button>
+          </div>
+        )}
       </Step>
 
       <Step n={2} title="분석 프롬프트를 Claude에서 실행" hint="새 대화에 붙여 넣고, 공고 PDF · 포스터가 있으면 같이 첨부하세요. 원문이 없으면 웹 검색을 켜 두면 공식 링크를 열어 읽어요.">

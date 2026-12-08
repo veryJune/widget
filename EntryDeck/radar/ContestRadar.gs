@@ -136,6 +136,7 @@ function onOpen() {
     .addItem('앱 연동: 토큰 보기·만들기', 'showAppToken')
     .addItem('앱 연동: 토큰 새로 만들기', 'resetAppToken')
     .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples')
+    .addItem('진단: 새 소스 접근 확인', 'probeSources')
     .addSeparator()
     .addItem('기술 열 모두 접기', 'collapseTechnicalColumns')
     .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
@@ -599,6 +600,85 @@ function fetchContestDetailWithRetry_(id, config, runtime) {
   }
 
   throw lastError || new Error('상세 페이지 요청 실패');
+}
+
+/* =========================================================
+ * 앱 전송용 공고 원문 전체
+ *  - 상세요약은 시트 부하 때문에 1,500자에서 자름 → 접수방법 · 심사기준이 뒤쪽이면 잘려 나감
+ *  - 앱으로 넘길 때만 상세를 다시 읽어 최대 8,000자를 보냄. 시트에는 저장하지 않음
+ *  - 6시간 캐시(같은 공고를 반복해서 열지 않음). 읽기에 실패하면 없는 채로(앱은 요약만 씀)
+ * ======================================================= */
+
+const FULLTEXT_MAX = 8000;
+const FULLTEXT_CACHE_SECONDS = 6 * 60 * 60;
+const FULLTEXT_FETCHES_PER_CALL = 5;
+const FULLTEXT_BUDGET_MS = 14000;
+
+function parseFullNotice_(html) {
+  const compact = cleanText_(html).replace(/\s+/g, ' ').trim();
+  const regions = splitDetailRegions_(compact);
+  return {
+    text: shorten_(regions.body, FULLTEXT_MAX),
+    officialUrl: extractOfficialUrl_(html, regions.head)
+  };
+}
+
+function readFullNoticeCache_(id) {
+  try {
+    const raw = CacheService.getScriptCache().get('FULL_' + id);
+    return raw ? JSON.parse(raw) : null;
+  } catch (error) {
+    return null;
+  }
+}
+
+function writeFullNoticeCache_(id, value) {
+  try {
+    CacheService.getScriptCache().put('FULL_' + id, JSON.stringify(value), FULLTEXT_CACHE_SECONDS);
+  } catch (error) {
+    // 캐시는 있으면 좋은 것 — 실패해도 진행
+  }
+}
+
+// items 의 각 항목에 fullText(없으면 생략)를 붙임. 마감 가까운 순으로 이미 정렬돼 있다고 보고 앞에서부터 읽음
+function attachFullText_(items, maxFetches) {
+  const started = Date.now();
+  const limit = maxFetches === undefined ? FULLTEXT_FETCHES_PER_CALL : maxFetches;
+  let fetched = 0;
+
+  items.forEach(item => {
+    const cached = readFullNoticeCache_(item.id);
+    if (cached) {
+      item.fullText = cached.text;
+      if (!item.officialUrl && cached.officialUrl) item.officialUrl = cached.officialUrl;
+      return;
+    }
+    if (fetched >= limit || Date.now() - started > FULLTEXT_BUDGET_MS) return;
+
+    if (fetched > 0) safeSleep_(650);
+    fetched++;
+    try {
+      const response = UrlFetchApp.fetch(RADAR3.VIEW_URL + item.id, {
+        method: 'get',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+          'Accept-Language': 'ko-KR,ko;q=0.9'
+        },
+        followRedirects: true,
+        muteHttpExceptions: true
+      });
+      const code = response.getResponseCode();
+      if (code < 200 || code >= 300) return;
+      const parsed = parseFullNotice_(response.getContentText('UTF-8'));
+      if (!parsed.text) return;
+      writeFullNoticeCache_(item.id, parsed);
+      item.fullText = parsed.text;
+      if (!item.officialUrl && parsed.officialUrl) item.officialUrl = parsed.officialUrl;
+    } catch (error) {
+      // 이 항목만 건너뜀 — 앱은 요약으로 계속
+    }
+  });
+  return items;
 }
 
 /* =========================================================
@@ -3348,6 +3428,7 @@ function apiPending_(params) {
     items.push(toApiItem_(source, record, memoEdits.get(record.id), full));
   });
   items.sort((a, b) => nullLast_(a.dday) - nullLast_(b.dday));
+  if (full) attachFullText_(items);
 
   return {
     ok: true,
@@ -3389,7 +3470,9 @@ function apiItem_(params) {
   const record = readExistingMaster_(ss).get(id);
   if (!record) return { ok: false, error: 'not_found' };
   const queue = readQueue_(ss);
-  return { ok: true, item: toApiItem_(record, queue.byId.get(id), undefined, true) };
+  const item = toApiItem_(record, queue.byId.get(id), undefined, true);
+  attachFullText_([item], 1);
+  return { ok: true, item };
 }
 
 function apiAck_(params) {
@@ -3602,6 +3685,66 @@ function safeEqual_(a, b) {
  *  - 아이디를 쉼표로 넣거나, 비우면 최근 상세 확인한 4건
  *  - script · style 은 빼고 저장. 다 쓰면 '진단' 탭은 지워도 됨
  */
+/* =========================================================
+ * 진단: 새 소스 접근 확인 (읽기 전용 · 시트는 건드리지 않음)
+ *  - 각 주소에 요청을 1번만 보내 응답 코드 · 크기 · robots.txt 앞부분만 로그에 남김
+ *  - 목록이 HTML에 들어 있는지(서버 렌더링) 대략 보이는 표시도 같이 셈
+ *  - Apps Script는 구글 서버(해외 IP)에서 나가므로, 여기서 막히면 이 레이더로는 못 가져옴
+ * ======================================================= */
+
+const PROBE_TARGETS = [
+  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527' },
+  { name: '모두의공모 robots.txt', url: 'https://modu.go.kr/robots.txt', robots: true },
+  { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/' },
+  { name: '라우드소싱 robots.txt', url: 'https://www.loud.kr/robots.txt', robots: true },
+  { name: '올콘 robots.txt (기준)', url: 'https://www.all-con.co.kr/robots.txt', robots: true }
+];
+
+function probeSources() {
+  const lines = [];
+  PROBE_TARGETS.forEach((target, index) => {
+    if (index > 0) safeSleep_(1000);
+    const started = Date.now();
+    try {
+      const response = UrlFetchApp.fetch(target.url, {
+        method: 'get',
+        headers: {
+          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+          'Accept-Language': 'ko-KR,ko;q=0.9'
+        },
+        followRedirects: true,
+        muteHttpExceptions: true
+      });
+      const code = response.getResponseCode();
+      const body = response.getContentText('UTF-8') || '';
+      const type = String((response.getHeaders() || {})['Content-Type'] || '');
+      let line = `${target.name} → HTTP ${code} · ${body.length.toLocaleString()}자 · ${type.split(';')[0]} · ${Date.now() - started}ms`;
+      if (target.robots) {
+        line += '\n    ' + body.replace(/\r/g, '').split('\n').filter(Boolean).slice(0, 12).join('\n    ');
+      } else {
+        const rows = (body.match(/<tr[\s>]/gi) || []).length;
+        const links = (body.match(/<a\s[^>]*href/gi) || []).length;
+        const ajax = /\.ajax|\$\.ajax|fetch\(|XMLHttpRequest|\.json/i.test(body);
+        const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
+        line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
+        line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
+      }
+      lines.push(line);
+    } catch (error) {
+      lines.push(`${target.name} → 실패: ${error && error.message ? error.message : error}`);
+    }
+  });
+
+  const report = lines.join('\n');
+  console.log(report);
+  try {
+    SpreadsheetApp.getUi().alert('새 소스 접근 확인', report.slice(0, 1800) + '\n\n(전체 내용은 실행 로그에서 볼 수 있습니다)', SpreadsheetApp.getUi().ButtonSet.OK);
+  } catch (error) {
+    // 편집기에서 실행하면 UI가 없을 수 있음 — 로그만
+  }
+  return report;
+}
+
 function saveDetailSamples() {
   const ss = ss_();
   const ui = SpreadsheetApp.getUi();

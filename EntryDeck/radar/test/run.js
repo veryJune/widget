@@ -94,7 +94,9 @@ const ALL_T1 = SPECIAL.concat(FILLER);
 const T3 = [FILLER[0], FILLER[1], row('800001', '청소년 영상 공모전', '예시교육청', '사진·영상', '청소년', 9)];
 
 let apiRows = { '1': ALL_T1, '3': T3 };
+const apiFetchOverride = { fn: null };
 function fetchFake(url, opts) {
+  if (apiFetchOverride.fn) { const o = apiFetchOverride.fn(url, opts); if (o) return o; }
   if (url.indexOf('ajax.contest_list.php') >= 0) {
     const t = opts.payload.t;
     const page = Number(opts.payload.page);
@@ -522,6 +524,51 @@ check('파서 차수가 바뀌면 그 전에 읽은 상세는 다시 읽음', ()
   assert.strictEqual(ctx.shouldEnrichDetail_(item, old, Object.assign({ parserSince: 0 }, base)), false);
   assert.strictEqual(ctx.shouldEnrichDetail_(item, old, Object.assign({ parserSince: Date.now() - 60000 }, base)), true);
 });
+check('앱 전송: 1,500자를 넘는 공고도 원문 전체를 보냄 (시트에는 저장 안 함) · 6시간 캐시 · 실패하면 생략', () => {
+  const longBody = '○ 공모개요 - ' + '서울 야간경제 설명 문장입니다. '.repeat(160) + '○ 접수방법 - 홈페이지에서 신청 ○ 심사기준 - 창의성 30점 ★끝표시★';
+  DETAILS['545061'] = detailHtml({ title: '서울 로컬브랜드 AI 숏폼 공모전', fields: [['분야', '영상']], body: longBody });
+  env.cacheStore.clear();
+  const before = env.fetchLog.length;
+  const res = get({ action: 'item', id: '545061' });
+  assert.ok(res.ok);
+  assert.ok(res.item.fullText.length > 1500, `전체 길이 ${res.item.fullText.length}`);
+  assert.ok(res.item.fullText.indexOf('★끝표시★') >= 0, '뒤쪽 심사기준까지 들어 있어야 함');
+  assert.ok(res.item.summary.length <= 1500 + 5, '시트 요약은 그대로 1,500자');
+  assert.strictEqual(env.fetchLog.length - before, 1);
+  get({ action: 'item', id: '545061' });
+  assert.strictEqual(env.fetchLog.length - before, 1, '두 번째는 캐시에서');
+  // 읽기 실패 → fullText 없이 정상 응답
+  env.cacheStore.clear();
+  const orig = DETAILS['545061'];
+  DETAILS['545061'] = undefined;
+  const prevFetch = apiFetchOverride.fn;
+  apiFetchOverride.fn = url => (url.indexOf('/view/contest/545061') >= 0 ? { code: 500, body: 'err' } : null);
+  try {
+    const bad = get({ action: 'item', id: '545061' });
+    assert.ok(bad.ok);
+    assert.strictEqual(bad.item.fullText, undefined);
+  } finally {
+    apiFetchOverride.fn = prevFetch;
+    DETAILS['545061'] = orig;
+  }
+});
+check('pending: 한 번에 읽는 원문은 5건까지, 나머지는 요약으로', () => {
+  const items = Array.from({ length: 8 }, (_, i) => ({ id: String(910000 + i), officialUrl: '' }));
+  env.cacheStore.clear();
+  const before = env.fetchLog.length;
+  ctx.attachFullText_(items);
+  assert.strictEqual(env.fetchLog.length - before, 5);
+  assert.strictEqual(items.filter(i => i.fullText).length, 5);
+});
+check('진단: 새 소스 접근 확인은 시트를 바꾸지 않고 한 주소당 1번만 요청', () => {
+  const before = env.fetchLog.length;
+  const rep = ctx.probeSources();
+  const probed = env.fetchLog.slice(before);
+  assert.strictEqual(probed.length, 5);
+  assert.ok(probed.some(u => u.indexOf('modu.go.kr') >= 0) && probed.some(u => u.indexOf('loud.kr') >= 0));
+  assert.ok(/모두의공모 후기 게시판 → HTTP/.test(rep));
+});
+
 check('cleanBenefit_', () => {
   assert.strictEqual(ctx.cleanBenefit_('총 상금 200만원 접수처 본 정보는'), '총 상금 200만원');
   assert.strictEqual(ctx.cleanBenefit_('상금 100만원 및 홈페이지 게시'), '상금 100만원 및 홈페이지 게시');

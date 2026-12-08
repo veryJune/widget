@@ -181,6 +181,8 @@ function createEnv(options) {
   const scriptProps = makeProps();
   const lockState = { held: false, busyForOthers: false };
   const fetchLog = [];
+  const cacheStore = new Map();
+  const cache = { get: k => (cacheStore.has(k) ? cacheStore.get(k) : null), put: (k, v) => { cacheStore.set(k, v); }, remove: k => { cacheStore.delete(k); } };
 
   const makeLock = () => ({
     mine: false,
@@ -214,7 +216,7 @@ function createEnv(options) {
   };
 
   const env = {
-    ss, docProps, scriptProps, lockState, fetchLog, ui,
+    ss, docProps, scriptProps, lockState, fetchLog, ui, cacheStore,
     SpreadsheetApp: {
       getActive: () => ss,
       getActiveSpreadsheet: () => ss,
@@ -243,10 +245,12 @@ function createEnv(options) {
         const res = options.fetch(url, opts || {});
         return {
           getResponseCode: () => res.code || 200,
-          getContentText: () => res.body
+          getContentText: () => res.body,
+          getHeaders: () => res.headers || {}
         };
       }
     },
+    CacheService: { getScriptCache: () => cache },
     ContentService: {
       MimeType: { JSON: 'JSON' },
       createTextOutput(text) { const o = { text, setMimeType() { return o; }, getContent() { return text; } }; return o; }
