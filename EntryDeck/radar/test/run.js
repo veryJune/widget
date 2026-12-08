@@ -851,20 +851,18 @@ check('모두의광장 수집: 쿠키·CSRF로 쪽을 넘겨 읽고 탭에 쓰�
       assert.strictEqual(p.opts.headers['X-CSRF-TOKEN'], 'TK9');
       assert.strictEqual(p.opts.payload.pagetype, 'bbs');
     });
-    assert.strictEqual(s.fetched, 6);
-    assert.strictEqual(s.added, 6);
+    assert.strictEqual(s.fetched, 6, '읽은 건수에는 종료 건도 포함');
+    assert.strictEqual(s.added, 4, '탭에 남는 새 행만 셈');
     const rows = ss.raw('모두의광장').rowsAsObjects();
-    assert.strictEqual(rows.length, 6);
-    // 진행 중 + 내 분야가 위, 모집은 진행 중 안에서도 아래, 종료는 맨 아래
-    assert.deepStrictEqual(rows.map(r => r['모두ID']), ['p1b', 'p2a', 'p1a', 'p1c', 'p2b', 'p3a']);
+    // 마감된 공고(p2b 종료, p3a 종료)는 탭에 쓰지 않음. 내 분야가 위, 모집은 아래
+    assert.deepStrictEqual(rows.map(r => r['모두ID']), ['p1b', 'p2a', 'p1a', 'p1c']);
+    assert.ok(rows.every(r => r['상태'] === '진행 중' && r['D-Day'] !== '마감'));
     const by = id => rows.find(r => r['모두ID'] === id);
     assert.strictEqual(by('p1b')['올콘 중복'], '겹침', '올콘 전체 수집에 같은 제목이 있음');
     assert.strictEqual(by('p1a')['올콘 중복'], '새 공고');
     assert.strictEqual(by('p1a')['내 분야'], '영상, AI');
     assert.strictEqual(by('p1c')['구분'], '모집');
     assert.strictEqual(by('p1b')['D-Day'], 'D-5');
-    assert.strictEqual(by('p2b')['D-Day'], '마감');
-    assert.strictEqual(by('p2b')['상태'], '종료');
     assert.strictEqual(by('p1a')['담당부서'], '사무처');
     assert.ok(/epilogueNewViewPage\.do\?menu_id=527&bbs_id=p1a/.test(by('p1a')['링크']));
     assert.strictEqual(s.openMine, 3);
@@ -874,7 +872,7 @@ check('모두의광장 수집: 쿠키·CSRF로 쪽을 넘겨 읽고 탭에 쓰�
     ctx.UrlFetchApp.fetch = original;
   }
 });
-check('모두의광장 수집: 다시 돌려도 메모 · 최초발견 보존 · 목록에서 빠진 행은 마감 뒤 14일까지만 남김', () => {
+check('모두의광장 수집: 다시 돌려도 메모 · 최초발견 보존 · 목록에서 빠진 접수중 행은 남기고, 마감 행은 메모가 있을 때만 14일 보존', () => {
   const sh = ss.raw('모두의광장');
   const memoCol = sh.col('메모');
   const idCol = sh.col('모두ID');
@@ -895,8 +893,8 @@ check('모두의광장 수집: 다시 돌려도 메모 · 최초발견 보존 ·
     assert.strictEqual(s.added, 1);
     assert.strictEqual(calls.filter(c => c.opts.method === 'post').length, 2, '진행 중이 있으니 2쪽을 요청하고, 빈 쪽에서 멈춤');
     const ids = ss.raw('모두의광장').rowsAsObjects().map(r => r['모두ID']);
-    assert.ok(ids.indexOf('p3a') < 0, '마감 40일 지난 행은 정리');
-    assert.ok(ids.indexOf('p2a') >= 0 && ids.indexOf('p1c') >= 0 && ids.indexOf('p2b') >= 0, '빠졌어도 진행 중이거나 마감 직후면 남김');
+    assert.ok(ids.indexOf('p2a') >= 0 && ids.indexOf('p1c') >= 0, '목록에서 빠졌어도 아직 접수중이면 남김');
+    assert.ok(ids.indexOf('p2b') < 0 && ids.indexOf('p3a') < 0, '마감된 공고는 없음');
     const after = ss.raw('모두의광장');
     rowOf = id => { for (let r = 2; r <= after.getLastRow(); r++) if (after.get(r, idCol) === id) return r; return -1; };
     assert.strictEqual(after.get(rowOf('p1a'), memoCol), '영상 AI로 가능 — 주제 확인');

@@ -3665,6 +3665,7 @@ function safeEqual_(a, b) {
  *  - 앱 DB · 다른 탭은 건드리지 않음. 올콘에 이미 있는 공고는 '올콘 중복'에 '겹침'으로 표시
  *  - 흐름(4차 진단으로 확인): 목록 페이지 GET → 쿠키 · CSRF · 폼 칸 읽기 → 같은 값 그대로 POST(페이지 번호만 바꿈)
  *  - 대상: 영상 · 카피 · 디자인 · 아이디어처럼 AI와 함께 쉽게 접근하는 분야를 '내 분야'로 표시 (규칙은 MODU.FIELD_RULES)
+ *  - 마감된 공고는 탭에 두지 않음(메모를 적은 행만 마감 뒤 14일 보존)
  *  - 사이트 구조가 바뀌어 읽지 못하면 이 수집만 실패로 기록하고 올콘 수집은 그대로 진행
  * ======================================================= */
 
@@ -3887,7 +3888,6 @@ function collectModu_(options) {
   const keys = allconTitleKeys_(ss);
   const seenIds = new Set(fetched.items.map(item => item.id));
   const rows = [];
-  let added = 0;
 
   const make = (item, prev) => {
     const cls = classifyModu_(item.title);
@@ -3896,7 +3896,7 @@ function collectModu_(options) {
     const closed = item.status === '종료' || (end && dateDiffDays_(today, end) < 0);
     const status = closed ? '종료' : (item.status || '진행 중');
     return {
-      open: !closed, kind: cls.kind, mine: cls.mine, end,
+      open: !closed, isNew: !prev, kind: cls.kind, mine: cls.mine, end,
       row: [
         moduDday_(item.end, status, today), status, moduOverlap_(item.title, item.org, keys), cls.kind,
         cls.tags.join(', '), item.org, item.title, start || '', end || '', item.dept, item.url, item.id,
@@ -3906,9 +3906,7 @@ function collectModu_(options) {
   };
 
   fetched.items.forEach(item => {
-    const prev = existing.get(item.id);
-    if (!prev) added++;
-    rows.push(make(item, prev));
+    rows.push(make(item, existing.get(item.id)));
   });
   // 이번 목록에 없는 예전 행: 마감 뒤 보존 기간 안이면 남김(상태 · D-Day · 겹침은 다시 계산)
   existing.forEach((prev, id) => {
@@ -3932,7 +3930,11 @@ function collectModu_(options) {
     const tb = b.end ? b.end.getTime() : 9e15;
     return a.open ? ta - tb : tb - ta;
   });
-  const kept = rows.slice(0, MODU.MAX_ROWS);
+  // 마감된 공고는 탭에 두지 않음. 단, 메모를 적어 둔 행은 마감 뒤 보존 기간(14일) 동안만 남김
+  const kept = rows
+    .filter(r => r.open || (String(r.row[MODU_COL.MEMO - 1] || '').trim() && (!r.end || dateDiffDays_(r.end, today) <= MODU.KEEP_DAYS)))
+    .slice(0, MODU.MAX_ROWS);
+  const added = kept.filter(r => r.isNew).length;
 
   setupModuSheet_(sheet, kept.length);
   if (kept.length) {
