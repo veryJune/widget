@@ -742,6 +742,213 @@ check('정렬 키: 마감일 없음은 맨 뒤 · 날짜 객체도 처리', () =
   assert.ok(k('score', '2026-12-20', 'B', 90) < k('score', '2026-12-01', 'B', 80));
 });
 
+/* ---------- 모두의광장 후보 수집 ---------- */
+const moduLi = (id, status, start, end, org, title, dept, share) =>
+  `<li><a href="/front/epilogue/epilogueNewViewPage.do?menu_id=527&amp;bbs_id=${id}" class="tit"><span class="state">${status}</span><span class="date">${start} ~ ${end}</span><strong>【${org}】&nbsp;${title}</strong></a><p class="dept">${dept}</p><span class="share">공유 ${share}</span></li>`;
+const moduPage = lis => `<ul class="list">${lis.join('')}</ul>`;
+check('모두의광장 파서: 링크 밖 담당부서를 분리 · 상태/기간/기관/제목 · 주소 &amp; 풀기', () => {
+  const items = ctx.parseModuList_(moduPage([
+    moduLi('aaa111', '진행 중', '2026-10-21', '2027-01-06', '방송미디어통신위원회', '제12회 한국문화AI영상대전', '방송미디어통신위원회 사무처 방송정책국', 4),
+    moduLi('bbb222', '종료', '2026-11-23', '2026-12-03', '한국세라믹기술원', '시험 모집', '한국세라믹기술원', 0)
+  ]));
+  assert.strictEqual(items.length, 2);
+  const a = items[0];
+  assert.strictEqual(a.id, 'aaa111');
+  assert.strictEqual(a.status, '진행 중');
+  assert.strictEqual(a.start, '2026-10-21');
+  assert.strictEqual(a.end, '2027-01-06');
+  assert.strictEqual(a.org, '방송미디어통신위원회');
+  assert.strictEqual(a.title, '제12회 한국문화AI영상대전');
+  assert.strictEqual(a.dept, '방송미디어통신위원회 사무처 방송정책국');
+  assert.strictEqual(a.url, 'https://modu.go.kr/front/epilogue/epilogueNewViewPage.do?menu_id=527&bbs_id=aaa111');
+  assert.strictEqual(items[1].status, '종료');
+});
+check('모두의광장 파서: 링크 안에 담당부서·공유 수까지 들어 있어도 제목에서 떼어 냄', () => {
+  const html = '<ul><li><a href="/front/epilogue/epilogueNewViewPage.do?menu_id=527&bbs_id=ccc333"><span>진행 중</span> 2026-09-07 ~ 2027-01-15 【상주시】&nbsp;대표축제 대국민 아이디어 공모전 개최 공고 경상북도 상주시 공유 26</a></li></ul>';
+  const [item] = ctx.parseModuList_(html);
+  assert.strictEqual(item.title, '대표축제 대국민 아이디어 공모전 개최 공고');
+  assert.strictEqual(item.org, '상주시');
+  assert.strictEqual(item.end, '2027-01-15');
+});
+check('모두의광장 파서: 담당부서는 링크 안, 공유 수만 링크 밖 — 제목에서 부서를 떼어 냄(가장 가능성 높은 모양)', () => {
+  const html = '<ul><li><a href="/front/epilogue/epilogueNewViewPage.do?menu_id=527&bbs_id=eee555"><span>진행 중</span><span>2026-12-03 ~ 2026-12-17</span> 【기후에너지환경부】&nbsp;2027년 ASF 대응 서식밀도 외부조사원 모집 기후에너지환경부 국립생물자원관 생물다양성연구부 기후환경생물연구과</a><span>공유 0</span></li></ul>';
+  const [item] = ctx.parseModuList_(html);
+  assert.strictEqual(item.title, '2027년 ASF 대응 서식밀도 외부조사원 모집');
+  assert.strictEqual(item.dept, '기후에너지환경부 국립생물자원관 생물다양성연구부 기후환경생물연구과');
+});
+check('모두의광장 파서: <li> 모양이 아니어도 링크만으로 읽고, 중복 id · 빈 응답은 걸러냄', () => {
+  const html = '<div><a href="/x?bbs_id=ddd444">진행 중 2026-12-01 ~ 2026-12-31 【조달청】 국민평가단 모집</a><a href="/x?bbs_id=ddd444">진행 중 2026-12-01 ~ 2026-12-31 【조달청】 국민평가단 모집</a></div>';
+  assert.strictEqual(ctx.parseModuList_(html).length, 1);
+  assert.strictEqual(ctx.parseModuList_('').length, 0);
+  assert.strictEqual(ctx.parseModuList_('<ul><li>링크 없음</li></ul>').length, 0);
+});
+check('모두의광장 분류: 공모/모집 구분과 내 분야(영상·카피·디자인·아이디어) 표시', () => {
+  const c = t => ctx.classifyModu_(t);
+  assert.strictEqual(c('제12회 한국문화AI영상대전').kind, '공모');
+  assert.ok(c('제12회 한국문화AI영상대전').mine);
+  assert.deepStrictEqual(Array.from(c('제12회 한국문화AI영상대전').tags), ['영상', 'AI']);
+  assert.ok(c('국민추천제 홍보 문구 공모').mine && c('국민추천제 홍보 문구 공모').tags.indexOf('카피·네이밍') >= 0);
+  assert.ok(c('신규 로고 · 포스터 디자인 공모전').mine);
+  assert.ok(c('대표축제 대국민 아이디어 공모전 개최 공고').mine);
+  assert.strictEqual(c('2027 서울국제정원박람회 작가정원 작품공모').mine, false);
+  assert.strictEqual(c('혁신제품 스카우터 데모데이 국민평가단(대면) 모집').kind, '모집');
+  assert.strictEqual(c('혁신제품 영상 평가단 모집').mine, false, '모집 공고는 내 분야로 치지 않음');
+  assert.strictEqual(c('국민추천제 개편 누리집 탐정단 모집').kind, '모집');
+  assert.strictEqual(c('2026 대전 0시축제 서포터즈 모집').kind, '모집', '지명 대전은 대회 낱말이 아님');
+  assert.strictEqual(c('제12회 한국문화AI영상대전').kind, '공모');
+  assert.ok(c('2026 경기도한의사회 한의약 컨텐츠 공모전').mine && c('낚시문화 콘텐츠 공모전').mine, '콘텐츠 공모는 내 분야');
+  assert.ok(c('전 국민 AI 공모전').mine, 'AI 공모는 내 분야');
+  assert.strictEqual(c('AI 서비스 이용 안내').mine, false, '공모가 아니면 내 분야 아님')
+});
+check('모두의광장 올콘 중복: 기관명 붙은 제목 · 끝의 개최 공고 · 짧은 제목 오탐 방지', () => {
+  const keys = ['상주시대표축제대국민아이디어공모전', '2027서울국제정원박람회작가정원작품공모', '상주시홍보영상공모전', '영상공모전'].map(k => ctx.moduTitleKey_(k)).filter(k => k.length >= 6);
+  const o = (t, org) => ctx.moduOverlap_(t, org, keys);
+  assert.strictEqual(o('대표축제 대국민 아이디어 공모전 개최 공고', '상주시'), '겹침');
+  assert.strictEqual(o('2027 서울국제정원박람회 작가정원 작품공모', '서울특별시'), '겹침');
+  assert.strictEqual(o('홍보영상 공모전', '상주시'), '겹침');
+  assert.strictEqual(o('제12회 한국문화AI영상대전', '방송미디어통신위원회'), '새 공고');
+  assert.strictEqual(o('영상 공모전', '어딘가'), '새 공고', '짧은 제목은 포함 관계만으로 겹침 처리하지 않음');
+});
+
+function moduFetchFake(pages, calls) {
+  return (url, opts) => {
+    calls.push({ url, opts });
+    const ok = body => ({
+      getResponseCode: () => 200, getContentText: () => body,
+      getHeaders: () => ({ 'Content-Type': 'text/html' }),
+      getAllHeaders: () => ({ 'Set-Cookie': ['JSESSIONID=sess9; Path=/'] })
+    });
+    if (opts.method === 'post') {
+      const n = Number(opts.payload.miv_pageNo);
+      return ok(pages[n - 1] || '<ul></ul>');
+    }
+    return ok('<meta name="_csrf" content="TK9"/><form id="bbsListFrm"><input type="hidden" name="miv_pageNo" value=""/><input name="pagetype" value="bbs"/></form>');
+  };
+}
+check('모두의광장 수집: 쿠키·CSRF로 쪽을 넘겨 읽고 탭에 쓰기 · 진행 중 없는 쪽에서 멈춤 · 올콘 중복 표시', () => {
+  const pages = [
+    moduPage([
+      moduLi('p1a', '진행 중', '2026-10-21', ymd(30), '방송미디어통신위원회', '제12회 한국문화AI영상대전', '사무처', 4),
+      moduLi('p1b', '진행 중', '2026-11-10', ymd(5), '상주시', '홍보영상 공모전', '상주시', 7),
+      moduLi('p1c', '진행 중', '2026-11-30', ymd(40), '조달청', '국민평가단 모집', '구매사업국', 1)
+    ]),
+    moduPage([
+      moduLi('p2a', '진행 중', '2026-11-01', ymd(12), '인사혁신처', '국민추천제 홍보 문구 공모', '인재정보기획관', 2),
+      moduLi('p2b', '종료', '2026-10-01', ymd(-3), '산림청', '숲 포스터 공모전', '산림청', 0)
+    ]),
+    moduPage([moduLi('p3a', '종료', '2026-09-01', ymd(-40), '해양수산부', '오래된 로고 공모전', '해수부', 0)])
+  ];
+  const calls = [];
+  const original = ctx.UrlFetchApp.fetch;
+  ctx.UrlFetchApp.fetch = moduFetchFake(pages, calls);
+  try {
+    const s = ctx.collectModu_({});
+    const posts = calls.filter(c => c.opts.method === 'post');
+    assert.strictEqual(posts.length, 3, '1~3쪽까지만 요청(3쪽에 진행 중이 없어 멈춤)');
+    assert.deepStrictEqual(posts.map(p => p.opts.payload.miv_pageNo), ['1', '2', '3']);
+    posts.forEach(p => {
+      assert.strictEqual(p.opts.headers.Cookie, 'JSESSIONID=sess9');
+      assert.strictEqual(p.opts.headers['X-CSRF-TOKEN'], 'TK9');
+      assert.strictEqual(p.opts.payload.pagetype, 'bbs');
+    });
+    assert.strictEqual(s.fetched, 6);
+    assert.strictEqual(s.added, 6);
+    const rows = ss.raw('모두의광장').rowsAsObjects();
+    assert.strictEqual(rows.length, 6);
+    // 진행 중 + 내 분야가 위, 모집은 진행 중 안에서도 아래, 종료는 맨 아래
+    assert.deepStrictEqual(rows.map(r => r['모두ID']), ['p1b', 'p2a', 'p1a', 'p1c', 'p2b', 'p3a']);
+    const by = id => rows.find(r => r['모두ID'] === id);
+    assert.strictEqual(by('p1b')['올콘 중복'], '겹침', '올콘 전체 수집에 같은 제목이 있음');
+    assert.strictEqual(by('p1a')['올콘 중복'], '새 공고');
+    assert.strictEqual(by('p1a')['내 분야'], '영상, AI');
+    assert.strictEqual(by('p1c')['구분'], '모집');
+    assert.strictEqual(by('p1b')['D-Day'], 'D-5');
+    assert.strictEqual(by('p2b')['D-Day'], '마감');
+    assert.strictEqual(by('p2b')['상태'], '종료');
+    assert.strictEqual(by('p1a')['담당부서'], '사무처');
+    assert.ok(/epilogueNewViewPage\.do\?menu_id=527&bbs_id=p1a/.test(by('p1a')['링크']));
+    assert.strictEqual(s.openMine, 3);
+    assert.strictEqual(s.openMineNew, 2);
+    assert.strictEqual(ss.raw('모두의광장').get(1, 1), 'D-Day');
+  } finally {
+    ctx.UrlFetchApp.fetch = original;
+  }
+});
+check('모두의광장 수집: 다시 돌려도 메모 · 최초발견 보존 · 목록에서 빠진 행은 마감 뒤 14일까지만 남김', () => {
+  const sh = ss.raw('모두의광장');
+  const memoCol = sh.col('메모');
+  const idCol = sh.col('모두ID');
+  const firstCol = sh.col('최초발견');
+  let rowOf = id => { for (let r = 2; r <= sh.getLastRow(); r++) if (sh.get(r, idCol) === id) return r; return -1; };
+  const first = sh.get(rowOf('p1a'), firstCol);
+  sh.set(rowOf('p1a'), memoCol, '영상 AI로 가능 — 주제 확인');
+  // 이번엔 1쪽만 있고 p1c · p2a 는 빠짐 + 마감 40일 전 p3a 는 보존 기간(14일) 밖
+  const pages = [moduPage([
+    moduLi('p1a', '진행 중', '2026-10-21', ymd(30), '방송미디어통신위원회', '제12회 한국문화AI영상대전', '사무처', 9),
+    moduLi('p9z', '진행 중', '2026-12-01', ymd(20), '문화체육관광부', '새 포스터 공모전', '문체부', 0)
+  ])];
+  const calls = [];
+  const original = ctx.UrlFetchApp.fetch;
+  ctx.UrlFetchApp.fetch = moduFetchFake(pages, calls);
+  try {
+    const s = ctx.collectModu_({});
+    assert.strictEqual(s.added, 1);
+    assert.strictEqual(calls.filter(c => c.opts.method === 'post').length, 2, '진행 중이 있으니 2쪽을 요청하고, 빈 쪽에서 멈춤');
+    const ids = ss.raw('모두의광장').rowsAsObjects().map(r => r['모두ID']);
+    assert.ok(ids.indexOf('p3a') < 0, '마감 40일 지난 행은 정리');
+    assert.ok(ids.indexOf('p2a') >= 0 && ids.indexOf('p1c') >= 0 && ids.indexOf('p2b') >= 0, '빠졌어도 진행 중이거나 마감 직후면 남김');
+    const after = ss.raw('모두의광장');
+    rowOf = id => { for (let r = 2; r <= after.getLastRow(); r++) if (after.get(r, idCol) === id) return r; return -1; };
+    assert.strictEqual(after.get(rowOf('p1a'), memoCol), '영상 AI로 가능 — 주제 확인');
+    assert.strictEqual(String(after.get(rowOf('p1a'), firstCol)), String(first));
+  } finally {
+    ctx.UrlFetchApp.fetch = original;
+  }
+});
+check('모두의광장 수집: 구조가 바뀌어 읽지 못하면 예외 · 탭은 건드리지 않음 · 메뉴는 알림만', () => {
+  const sh = ss.raw('모두의광장');
+  const before = JSON.stringify([...sh.cells]);
+  const original = ctx.UrlFetchApp.fetch;
+  ctx.UrlFetchApp.fetch = (url, opts) => ({ getResponseCode: () => 200, getContentText: () => '<html>폼 없음</html>', getHeaders: () => ({}) });
+  try {
+    assert.throws(() => ctx.collectModu_({}), /bbsListFrm/);
+    const alerts = env.ui.alerts.length;
+    ctx.collectModuNow();
+    assert.strictEqual(env.ui.alerts.length, alerts + 1);
+    assert.strictEqual(JSON.stringify([...sh.cells]), before);
+  } finally {
+    ctx.UrlFetchApp.fetch = original;
+  }
+});
+check('모두의광장 수집: 올콘 수집 실행 끝에 같이 돌고, 실패해도 올콘 결과는 정상 · 빠른 수집은 건너뜀 · 설정으로 끌 수 있음', () => {
+  const log = () => ss.raw('실행 로그').rowsAsObjects().pop();
+  // 기본 가짜 응답은 목록 폼이 없는 페이지 → 실패가 메모에만 남음
+  ctx.runContestRadarV3();
+  assert.ok(/모두의광장 수집 실패/.test(log()['메시지']), log()['메시지']);
+  assert.ok(log()['결과'] !== 'ERROR');
+  // 빠른 수집: 모두의광장 요청 없음
+  let before = env.fetchLog.length;
+  ctx.runQuickCollection();
+  assert.ok(!env.fetchLog.slice(before).some(u => u.indexOf('modu.go.kr') >= 0));
+  // 설정에서 끔
+  const st = ss.raw('설정');
+  let row = -1;
+  for (let r = 5; r < 90; r++) if (st.get(r, 1) === '모두의광장 수집') row = r;
+  assert.ok(row > 0, '설정 탭에 켜고 끄는 줄이 추가돼야 함');
+  assert.strictEqual(st.get(row, 2), true);
+  st.set(row, 2, false);
+  before = env.fetchLog.length;
+  ctx.runContestRadarV3();
+  assert.ok(!env.fetchLog.slice(before).some(u => u.indexOf('modu.go.kr') >= 0));
+  st.set(row, 2, true);
+});
+check('탭 순서에 모두의광장 포함 · 메뉴에서 수집 항목 연결', () => {
+  ctx.onOpen();
+  const menu = env.ui.menus[env.ui.menus.length - 1];
+  const tools = menu.subs.find(s => s.title === '설정·도구').items.map(i => i[1]);
+  assert.ok(tools.indexOf('collectModuNow') >= 0);
+});
+
 check('cleanBenefit_', () => {
   assert.strictEqual(ctx.cleanBenefit_('총 상금 200만원 접수처 본 정보는'), '총 상금 200만원');
   assert.strictEqual(ctx.cleanBenefit_('상금 100만원 및 홈페이지 게시'), '상금 100만원 및 홈페이지 게시');

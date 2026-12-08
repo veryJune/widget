@@ -55,6 +55,7 @@ const RADAR3 = {
     HEALTH: '수집 상태',
     CHANGES: '변경 감지',
     MANUAL: 'URL 직접검증',
+    MODU: '모두의광장',
     SETTINGS: '설정',
     LOGS: '실행 로그'
   },
@@ -148,6 +149,7 @@ function onOpen() {
       .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
       .addSeparator()
       .addItem('탭 정리 (한 번만 · 붙여 넣은 뒤)', 'retireLegacyTabs')
+      .addItem('모두의광장 수집 (후보 탭)', 'collectModuNow')
       .addItem('진단: 새 소스 접근 확인', 'probeSources')
       .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples'))
     .addToUi();
@@ -334,6 +336,15 @@ function runContestRadarV3(options) {
     }
 
     const notes = [];
+    // 모두의광장 후보 탭: 실패해도 올콘 수집 결과에는 영향 없음(실행 로그 메모에만 남김)
+    if (!runtime.quickMode && config.moduEnabled && Date.now() - started < config.maxRuntimeMs - 90000) {
+      try {
+        const modu = collectModu_({ deadline: started + config.maxRuntimeMs - 30000 });
+        notes.push(`모두의광장 ${modu.fetched}건(새로 ${modu.added}, 내 분야 접수중 ${modu.openMine})`);
+      } catch (error) {
+        notes.push('모두의광장 수집 실패: ' + (error && error.message ? error.message : error));
+      }
+    }
     if (memoCount) notes.push(`목록 탭 메모 ${memoCount}건 반영`);
     if (queueResult.added) notes.push(`앱 전송 +${queueResult.added}`);
     if (unseen.length) notes.push(`목록에서 빠진 접수중 ${unseen.length}건 보존`);
@@ -2106,7 +2117,8 @@ function settingsDefaults_() {
     ['첫 실행 신규 알림', false, '최초 전체 수집도 NEW 처리할지'],
     ['상세 재확인 간격(일)', 7, '상세를 확인한 지 이 기간 안이면 다시 열지 않음'],
     ['긴급 상세 재확인 간격(일)', 1, '긴급(D-5 이내)은 이 간격으로 다시 확인'],
-    ['미수집 항목 보존(일)', 14, '목록에서 빠진 접수중 항목을 전체 수집에 남겨 두는 기간']
+    ['미수집 항목 보존(일)', 14, '목록에서 빠진 접수중 항목을 전체 수집에 남겨 두는 기간'],
+    ['모두의광장 수집', true, '매일 수집 끝에 모두의광장 후보 탭도 갱신(빠른 수집은 건너뜀)']
   ];
 }
 
@@ -2335,6 +2347,7 @@ function orderSheets_() {
     RADAR3.SHEETS.RECOMMENDED,
     RADAR3.SHEETS.REVIEW,
     RADAR3.SHEETS.MASTER,
+    RADAR3.SHEETS.MODU,
     RADAR3.SHEETS.QUEUE,
     RADAR3.SHEETS.SETTINGS,
     RADAR3.SHEETS.HEALTH,
@@ -2428,6 +2441,7 @@ function readConfig_() {
     recheckDays: clamp_(numOr_(base['상세 재확인 간격(일)'], 7), 1, 60),
     urgentRecheckDays: clamp_(numOr_(base['긴급 상세 재확인 간격(일)'], 1), 0, 7),
     keepUnseenDays: clamp_(numOr_(base['미수집 항목 보존(일)'], 14), 0, 60),
+    moduEnabled: toBool_(base['모두의광장 수집'], true),
     fields,
     keywords,
     hostPatterns
@@ -3645,6 +3659,353 @@ function safeEqual_(a, b) {
  *  - 아이디를 쉼표로 넣거나, 비우면 최근 상세 확인한 4건
  *  - script · style 은 빼고 저장. 다 쓰면 '진단' 탭은 지워도 됨
  */
+/* =========================================================
+ * 모두의광장(modu.go.kr) 후보 수집 (12-08)
+ *  - 정부·지자체·공공기관이 직접 올리는 공모·모집 공고 목록(menu_id=527)을 '모두의광장' 탭에 모음
+ *  - 앱 DB · 다른 탭은 건드리지 않음. 올콘에 이미 있는 공고는 '올콘 중복'에 '겹침'으로 표시
+ *  - 흐름(4차 진단으로 확인): 목록 페이지 GET → 쿠키 · CSRF · 폼 칸 읽기 → 같은 값 그대로 POST(페이지 번호만 바꿈)
+ *  - 대상: 영상 · 카피 · 디자인 · 아이디어처럼 AI와 함께 쉽게 접근하는 분야를 '내 분야'로 표시 (규칙은 MODU.FIELD_RULES)
+ *  - 사이트 구조가 바뀌어 읽지 못하면 이 수집만 실패로 기록하고 올콘 수집은 그대로 진행
+ * ======================================================= */
+
+const MODU = {
+  SHEET: '모두의광장',
+  HOST: 'https://modu.go.kr',
+  MAX_PAGES: 12,
+  PAGE_DELAY_MS: 900,
+  KEEP_DAYS: 14,
+  MAX_ROWS: 1500,
+  HEADERS: [
+    'D-Day', '상태', '올콘 중복', '구분', '내 분야', '기관', '제목', '시작일', '마감일',
+    '담당부서', '링크', '모두ID', '최초발견', '최종확인', '메모'
+  ],
+  CONTEST_WORDS: /공모|대회|경진|콘테스트|경연|챌린지|어워드|[가-힣A-Za-z]대전(?!광역)|응모|오디션|캠페인/,
+  RECRUIT_WORDS: /모집|평가단|조사원|서포터즈|탐정단|참여자|체험단|기자단|패널|위원/,
+  // [분야, 규칙, 내 분야 여부]
+  FIELD_RULES: [
+    ['영상', /영상|숏폼|쇼츠|릴스|동영상|UCC|애니메이션|뮤직비디오|다큐|영화/i, true],
+    ['카피·네이밍', /문구|슬로건|카피|네이밍|명칭|표어|작명|캐치프레이즈|이름\s*공모|글짓기|수기|스토리|시나리오/, true],
+    ['디자인', /포스터|로고|엠블럼|심볼|디자인|캐릭터|일러스트|이모티콘|마스코트|웹툰|캘리|\b(?:CI|BI)\b/i, true],
+    ['콘텐츠·기획', /콘텐츠|컨텐츠|카드뉴스|광고|굿즈|레터링|타이포/, true],
+    ['아이디어', /아이디어|제안/, true],
+    ['사진', /사진|포토/, false],
+    ['AI', /\bAI\b|인공지능|생성형/i, true]
+  ]
+};
+const MODU_COL = { OVERLAP: 3, ID: 12, FIRST: 13, MEMO: 15 };
+
+// 목록 응답 조각 → [{id, url, status, start, end, org, title, dept}]
+function parseModuList_(html) {
+  const text = s => cleanText_(s).replace(/\s+/g, ' ').trim();
+  const items = [];
+  const seen = new Set();
+  const stripShare = s => s.replace(/\s*공유\s*\d*\s*$/, '').trim();
+
+  const build = (href, anchorHtml, blockHtml) => {
+    const id = (href.match(/bbs_id=([A-Za-z0-9]+)/) || [])[1];
+    if (!id || seen.has(id)) return;
+    const anchor = text(anchorHtml);
+    const whole = text(blockHtml);
+    const status = ((whole.match(/(진행\s*중|종료|예정|마감)/) || [])[1] || '').replace(/\s+/g, ' ');
+    const period = whole.match(/(\d{4}-\d{2}-\d{2})\s*~\s*(\d{4}-\d{2}-\d{2})/);
+    const org = (whole.match(/【([^】]+)】/) || [])[1] || '';
+
+    // 제목은 링크 안 글자를 우선(화면 구조상 제목 칸). 링크 밖에 남는 글자는 담당부서로 봄
+    const base = anchor.indexOf('】') >= 0 ? anchor : whole;
+    let title = stripShare(base.slice(base.indexOf('】') + 1).trim());
+    let dept = '';
+    const at = base === anchor ? whole.indexOf(anchor) : -1;
+    // 링크 밖 글자에서 '공유 N' 만 남는 경우는 담당부서가 없는 것 → 링크 안에서 나눔
+    const outside = at >= 0 ? stripShare(whole.slice(at + anchor.length).trim()) : '';
+    if (outside) {
+      dept = outside;
+    } else if (org) {
+      // 링크 안에 담당부서까지 들어 있는 모양: 마지막에 기관명이 다시 나오는 곳에서 나눔
+      const cut = title.lastIndexOf(org);
+      if (cut > 4) {
+        dept = title.slice(cut).trim();
+        title = title.slice(0, cut).trim();
+      }
+      title = title.replace(/\s*(?:서울특별시|부산광역시|대구광역시|인천광역시|광주광역시|대전광역시|울산광역시|세종특별자치시|경기도|강원(?:특별자치)?도|충청[남북]도|전(?:라|북특별자치)[남북]?도|경상[남북]도|제주특별자치도)$/, '').trim();
+    }
+    if (!title) return;
+    seen.add(id);
+    items.push({
+      id,
+      url: /^https?:/i.test(href) ? decodeEntities_(href) : MODU.HOST + (href.charAt(0) === '/' ? '' : '/') + decodeEntities_(href),
+      status: status === '진행중' ? '진행 중' : status,
+      start: period ? period[1] : '',
+      end: period ? period[2] : '',
+      org,
+      title: title.slice(0, 200),
+      dept: dept.slice(0, 120)
+    });
+  };
+
+  const anchorRe = /<a\b[^>]*href\s*=\s*["']([^"']*bbs_id=[^"']*)["'][^>]*>([\s\S]*?)<\/a>/i;
+  String(html || '').split(/<li[\s>]/i).slice(1).forEach(part => {
+    const block = part.split(/<\/li>/i)[0];
+    const link = block.match(anchorRe);
+    if (link) build(link[1], link[2], block);
+  });
+  if (!items.length) {
+    // <li> 모양이 아니어도 링크만으로 읽어 봄(담당부서는 비어 있게 됨)
+    const re = new RegExp(anchorRe.source, 'gi');
+    let m;
+    while ((m = re.exec(String(html || '')))) build(m[1], m[2], m[2]);
+  }
+  return items;
+}
+
+function classifyModu_(title) {
+  const t = String(title || '');
+  const kind = MODU.CONTEST_WORDS.test(t) ? '공모' : MODU.RECRUIT_WORDS.test(t) ? '모집' : '기타';
+  const tags = [];
+  let mine = false;
+  MODU.FIELD_RULES.forEach(rule => {
+    if (rule[1].test(t)) {
+      tags.push(rule[0]);
+      if (rule[2]) mine = true;
+    }
+  });
+  return { kind, tags, mine: kind === '공모' && mine };
+}
+
+// 제목 비교용 열쇠: 글자 · 숫자만, 끝의 '개최 공고' 류 제거
+function moduTitleKey_(title) {
+  return normalizeText_(title)
+    .replace(/[^0-9a-z가-힣]/g, '')
+    .replace(/(개최|모집|재)?공고$/, '');
+}
+
+// 올콘 쪽 제목 열쇠 목록. 한쪽이 다른 쪽에 통째로 들어 있거나(8자 이상) 같으면 같은 공고로 봄
+function allconTitleKeys_(ss) {
+  const sheet = ss.getSheetByName(RADAR3.SHEETS.MASTER);
+  if (!sheet || sheet.getLastRow() < 2) return [];
+  return sheet.getRange(2, MASTER_COL.TITLE, sheet.getLastRow() - 1, 1).getValues()
+    .map(row => moduTitleKey_(row[0])).filter(key => key.length >= 6);
+}
+
+function moduOverlap_(title, org, keys) {
+  const mine = moduTitleKey_(title);
+  if (mine.length < 6) return '새 공고';
+  const withOrg = moduTitleKey_(String(org || '') + title);
+  const hit = keys.some(key =>
+    key === mine || key === withOrg ||
+    (Math.min(key.length, mine.length) >= 8 && (key.indexOf(mine) >= 0 || mine.indexOf(key) >= 0))
+  );
+  return hit ? '겹침' : '새 공고';
+}
+
+// 목록 페이지를 순서대로 읽어 옴. 진행 중 공고가 하나도 없는 쪽이 나오거나 새 공고가 없으면 멈춤
+function fetchModuItems_(options) {
+  options = options || {};
+  const maxPages = options.maxPages || MODU.MAX_PAGES;
+  const deadline = options.deadline || (Date.now() + 200000);
+  const first = UrlFetchApp.fetch(MODU_LIST_PAGE, { method: 'get', headers: PROBE_UA, followRedirects: true, muteHttpExceptions: true });
+  if (first.getResponseCode() !== 200) throw new Error('목록 페이지 HTTP ' + first.getResponseCode());
+  const body = first.getContentText('UTF-8') || '';
+  const cookies = cookiesFrom_(first.getAllHeaders ? first.getAllHeaders() : first.getHeaders());
+  const csrf = probeCsrf_(body);
+  const fields = probeFormFields_(body, 'bbsListFrm');
+  if (!fields) throw new Error('목록 폼(bbsListFrm)을 찾지 못했습니다 — 사이트 구조가 바뀐 것 같습니다');
+
+  const headers = Object.assign({}, PROBE_UA, { 'X-Requested-With': 'XMLHttpRequest', Referer: MODU_LIST_PAGE });
+  if (cookies.length) headers.Cookie = cookies.join('; ');
+  if (csrf.token) headers[csrf.header] = csrf.token;
+
+  const items = [];
+  const known = new Set();
+  const notes = [];
+  let pages = 0;
+  for (let page = 1; page <= maxPages; page++) {
+    if (page > 1) {
+      if (Date.now() > deadline) { notes.push('시간 예산 때문에 ' + (page - 1) + '쪽에서 멈춤'); break; }
+      safeSleep_(MODU.PAGE_DELAY_MS);
+    }
+    let res;
+    try {
+      res = UrlFetchApp.fetch(MODU_LIST_DATA, {
+        method: 'post', headers, payload: Object.assign({}, fields, { miv_pageNo: String(page) }),
+        followRedirects: true, muteHttpExceptions: true
+      });
+    } catch (error) {
+      if (page === 1) throw error;
+      notes.push(page + '쪽 요청 실패: ' + (error && error.message ? error.message : error));
+      break;
+    }
+    if (res.getResponseCode() !== 200) {
+      if (page === 1) throw new Error('목록 데이터 HTTP ' + res.getResponseCode());
+      notes.push(page + '쪽 HTTP ' + res.getResponseCode());
+      break;
+    }
+    const html = res.getContentText('UTF-8') || '';
+    const found = parseModuList_(html);
+    if (!found.length) {
+      if (page === 1) throw new Error('목록을 읽지 못했습니다(응답 앞부분: ' + html.replace(/\s+/g, ' ').slice(0, 160) + ')');
+      break;
+    }
+    pages = page;
+    const fresh = found.filter(item => !known.has(item.id));
+    fresh.forEach(item => { known.add(item.id); items.push(item); });
+    if (!fresh.length) { notes.push('쪽 번호가 먹지 않아 ' + page + '쪽에서 멈춤'); break; }
+    if (!found.some(item => item.status === '진행 중')) break;
+  }
+  return { items, pages, notes };
+}
+
+function readModuExisting_(sheet) {
+  const map = new Map();
+  if (!sheet || sheet.getLastRow() < 2) return map;
+  const header = sheet.getRange(1, 1, 1, MODU.HEADERS.length).getValues()[0].map(String);
+  if (header.join('|') !== MODU.HEADERS.join('|')) return map;
+  sheet.getRange(2, 1, sheet.getLastRow() - 1, MODU.HEADERS.length).getValues().forEach(row => {
+    const id = String(row[MODU_COL.ID - 1] || '').trim();
+    if (!id) return;
+    const rec = {};
+    MODU.HEADERS.forEach((name, i) => { rec[name] = row[i]; });
+    map.set(id, rec);
+  });
+  return map;
+}
+
+function moduDday_(endDate, status, today) {
+  const end = toDate_(endDate);
+  if (!end) return status === '종료' ? '마감' : '미확인';
+  const diff = dateDiffDays_(today, end);
+  return diff < 0 || status === '종료' ? '마감' : formatDday_(diff);
+}
+
+function collectModu_(options) {
+  options = options || {};
+  const ss = ss_();
+  const now = new Date();
+  const today = dateOnly_(now);
+  const fetched = fetchModuItems_(options);
+  const sheet = getOrCreateSheet_(MODU.SHEET, ss);
+  const existing = readModuExisting_(sheet);
+  const keys = allconTitleKeys_(ss);
+  const seenIds = new Set(fetched.items.map(item => item.id));
+  const rows = [];
+  let added = 0;
+
+  const make = (item, prev) => {
+    const cls = classifyModu_(item.title);
+    const end = item.end ? parseDateValue_(item.end) : null;
+    const start = item.start ? parseDateValue_(item.start) : null;
+    const closed = item.status === '종료' || (end && dateDiffDays_(today, end) < 0);
+    const status = closed ? '종료' : (item.status || '진행 중');
+    return {
+      open: !closed, kind: cls.kind, mine: cls.mine, end,
+      row: [
+        moduDday_(item.end, status, today), status, moduOverlap_(item.title, item.org, keys), cls.kind,
+        cls.tags.join(', '), item.org, item.title, start || '', end || '', item.dept, item.url, item.id,
+        prev ? prev['최초발견'] : now, now, prev ? prev['메모'] : ''
+      ]
+    };
+  };
+
+  fetched.items.forEach(item => {
+    const prev = existing.get(item.id);
+    if (!prev) added++;
+    rows.push(make(item, prev));
+  });
+  // 이번 목록에 없는 예전 행: 마감 뒤 보존 기간 안이면 남김(상태 · D-Day · 겹침은 다시 계산)
+  existing.forEach((prev, id) => {
+    if (seenIds.has(id)) return;
+    const end = toDate_(prev['마감일']);
+    if (end && dateDiffDays_(end, today) > MODU.KEEP_DAYS) return;
+    const item = {
+      id, url: prev['링크'], status: prev['상태'], start: isoDate_(prev['시작일']) || '', end: isoDate_(prev['마감일']) || '',
+      org: prev['기관'], title: prev['제목'], dept: prev['담당부서']
+    };
+    const made = make(item, prev);
+    made.row[13] = prev['최종확인'] || now;
+    rows.push(made);
+  });
+
+  const rank = r => (r.open ? 0 : 100) + (r.kind === '모집' ? 20 : r.kind === '기타' ? 10 : 0) + (r.mine ? 0 : 5);
+  rows.sort((a, b) => {
+    const d = rank(a) - rank(b);
+    if (d) return d;
+    const ta = a.end ? a.end.getTime() : 9e15;
+    const tb = b.end ? b.end.getTime() : 9e15;
+    return a.open ? ta - tb : tb - ta;
+  });
+  const kept = rows.slice(0, MODU.MAX_ROWS);
+
+  setupModuSheet_(sheet, kept.length);
+  if (kept.length) {
+    sheet.getRange(2, 1, kept.length, MODU.HEADERS.length).setValues(kept.map(r => r.row));
+    sheet.getRange(2, MODU_COL.OVERLAP, kept.length, 1).setBackgrounds(
+      kept.map(r => [r.row[MODU_COL.OVERLAP - 1] === '겹침' ? '#EDEDED' : '#D9EAD3'])
+    );
+  }
+
+  const open = kept.filter(r => r.open);
+  const summary = {
+    fetched: fetched.items.length,
+    pages: fetched.pages,
+    added,
+    total: kept.length,
+    openMine: open.filter(r => r.mine).length,
+    openMineNew: open.filter(r => r.mine && r.row[MODU_COL.OVERLAP - 1] === '새 공고').length,
+    notes: fetched.notes
+  };
+  return summary;
+}
+
+function setupModuSheet_(sheet, dataRows) {
+  const width = MODU.HEADERS.length;
+  ensureGridSize_(sheet, Math.max(dataRows + 50, 200), width);
+  sheet.getRange(1, 1, 1, width)
+    .setValues([MODU.HEADERS])
+    .setBackground('#8E6B3F')
+    .setFontColor('#FFFFFF')
+    .setFontWeight('bold')
+    .setHorizontalAlignment('center')
+    .setVerticalAlignment('middle')
+    .setWrap(true);
+  sheet.setFrozenRows(1);
+  sheet.setTabColor('#8E6B3F');
+  [72, 70, 80, 60, 140, 150, 420, 95, 95, 200, 260, 190, 125, 125, 220].forEach((w, i) => sheet.setColumnWidth(i + 1, w));
+  const last = Math.max(sheet.getMaxRows(), 2);
+  sheet.getRange(2, 8, last - 1, 2).setNumberFormat('yyyy-mm-dd');
+  sheet.getRange(2, MODU_COL.FIRST, last - 1, 2).setNumberFormat('yyyy-mm-dd hh:mm');
+  sheet.getRange(2, MODU_COL.ID, last - 1, 1).setNumberFormat('@'); // 숫자 · 날짜로 바뀌지 않게 글자로 고정
+  // 지난 데이터 지우기(메모는 collectModu_ 가 이미 읽어 다시 씀)
+  const lastRow = sheet.getLastRow();
+  if (lastRow >= 2) sheet.getRange(2, 1, lastRow - 1, width).clearContent().setBackground('#FFFFFF');
+}
+
+function collectModuNow() {
+  const ss = ss_();
+  const ui = SpreadsheetApp.getUi();
+  const lock = LockService.getScriptLock();
+  if (!lock.tryLock(5000)) {
+    ss.toast('다른 수집 작업이 실행 중이어서 건너뜁니다. 잠시 뒤 다시 실행하세요.', '모두의광장', 8);
+    return;
+  }
+  try {
+    const s = collectModu_({ deadline: Date.now() + 240000 });
+    ss.toast(
+      `${s.fetched}건 읽음 · 새로 ${s.added} · 내 분야 접수중 ${s.openMine}(올콘에 없는 것 ${s.openMineNew})`,
+      '모두의광장', 8
+    );
+    ui.alert(
+      '모두의광장 수집 완료',
+      `읽은 공고 ${s.fetched}건(${s.pages}쪽) · 이번에 새로 ${s.added}건\n탭에 남은 행 ${s.total}건\n` +
+      `내 분야(영상·카피·디자인·아이디어) 접수중 ${s.openMine}건, 그중 올콘에 없는 것 ${s.openMineNew}건\n` +
+      (s.notes.length ? '\n참고: ' + s.notes.join(' / ') : ''),
+      ui.ButtonSet.OK
+    );
+  } catch (error) {
+    ui.alert('모두의광장 수집 실패', String(error && error.message ? error.message : error), ui.ButtonSet.OK);
+  } finally {
+    if (lock.hasLock()) lock.releaseLock();
+  }
+}
+
 /* =========================================================
  * 진단: 새 소스 접근 확인 (읽기 전용 · 시트는 건드리지 않음)
  *  - 각 주소에 요청을 1번만 보내 응답 코드 · 크기 · robots.txt 앞부분만 로그에 남김
