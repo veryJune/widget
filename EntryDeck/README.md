@@ -52,18 +52,36 @@ npm run build
 | --- | --- | --- |
 | `VITE_SUPABASE_URL` · `VITE_SUPABASE_KEY` | Supabase 프로젝트(StealBook · MoodGrid와 같은 곳) | **체험 모드**: 이 브라우저에만 저장, 로그인 없음 |
 | `RADAR_URL` | Apps Script 배포 → 웹 앱 URL(`…/exec`) | 시트 가져오기 · 검색이 꺼짐 |
-| `RADAR_TOKEN` | 시트 메뉴 > 앱 연동 > 토큰 보기 (스크립트 속성 `APP_TOKEN`) | 〃 |
+| `RADAR_TOKEN` | 시트 메뉴 > 설정·도구 > 앱 연동 > 토큰 보기 (스크립트 속성 `APP_TOKEN`) | 〃 |
+| `GEMINI_API_KEY` | Google AI Studio에서 **결제를 연결하지 않은** 프로젝트로 발급 (**Sensitive**, Production) | 자동 분석 꺼짐 |
+| `GEMINI_MODEL` | AI Studio 모델 목록에서 무료로 쓸 수 있는 모델 이름 그대로 (예측해서 넣지 말 것 — 모델은 자주 바뀜) | 〃 |
+| `GEMINI_DAILY_CAP` | 하루 최대 호출 수. **AI Studio에 보이는 하루 한도의 절반 이하**로. 비우면 5, 0 이하 · 숫자 아님이면 꺼짐, 상한 200 | 5 |
+
+> Vercel 환경변수는 **Production 대상**에도 체크해야 운영 주소에서 동작합니다. 대시보드 Promote는 새로 빌드하지 않아 환경변수가 바뀌지 않으니 **Production 배포**로 반영하세요.
+
+### 자동 분석 (Gemini 무료) — 하루 한도를 넘지 않게
+
+분석 창의 [자동 분석]은 `api/analyze.ts`가 Gemini를 대신 부릅니다. 지키는 장치:
+
+1. 로그인 · 환경변수 · 프롬프트(최대 4만 자)를 **모두 통과해야** 다음 단계로 감
+2. Supabase `ct_ai_take(한도)`로 오늘 한 칸을 먼저 가져옴 — 한도 소진 · 함수 없음 · 오류면 **Gemini를 부르지 않음** (실패해도 칸은 돌려주지 않음)
+3. Gemini는 **1번만** 부름 (재시도 없음, 50초 제한, `vercel.json`에서 함수 60초)
+4. 하루 기준은 구글 한도가 풀리는 **태평양 시간 자정**
+5. 키를 결제 미연결 프로젝트에서 발급하면 한도를 넘어도 과금이 아니라 429 거절 (결제 연결 여부는 AI Studio에서 직접 확인)
+
+공고 글만 읽습니다(PDF · 포스터 · 링크는 못 읽음 — 그런 공고는 Claude 방법). 모델이 적은 `quote`가 공고 원문에 실제로 있는지 앱이 확인해, 못 찾은 칸은 기본 체크를 풀고 "근거 확인 필요"를 붙입니다. 무료 티어에 보낸 글은 구글이 서비스 개선에 쓸 수 있습니다(메모 · 내부 정보는 보내지 않음).
 
 > 체험 모드 + `npm run dev`에서는 `/api/sheet`가 로그인 확인을 건너뜁니다. 같은 네트워크의 기기는 시트를 읽고 'ack'를 보낼 수 있으니, 공용 와이파이에서는 `.env`의 `RADAR_*`를 비워 두세요. 배포판(Vercel)은 Supabase 로그인이 없으면 403입니다.
 
 ## 클라우드 저장 (Supabase)
 
-`supabase/schema.sql`을 SQL Editor에서 한 번 실행하면 `ct_contests` · `ct_events` 두 테이블과 본인 행만 보이는 RLS가 생깁니다. 로그인은 기존 프로젝트의 단일 소유자 계정을 씁니다.
+`supabase/schema.sql`을 SQL Editor에서 한 번 실행하면 `ct_contests` · `ct_events` 두 테이블과 본인 행만 보이는 RLS가 생깁니다. 자동 분석을 쓰려면 같은 파일 4)번 부분(`ct_ai_usage` 표 · `ct_ai_take` 함수)도 실행해야 합니다 — 없으면 자동 분석은 호출 없이 "카운터를 쓸 수 없음"으로 멈춥니다. 로그인은 기존 프로젝트의 단일 소유자 계정을 씁니다.
 
 ## 구조
 
 ```
 api/sheet.ts          Vercel 함수 — 로그인 확인 후 Apps Script 프록시 (status · pending · search · item · ack)
+api/analyze.ts        Vercel 함수 — 로그인 · 한도 카운터 확인 후 Gemini 자동 분석 (키 · 한도는 서버만)
 src/lib/              날짜(KST) · 단계 · 오늘 화면 규칙 · 시트→공모전 변환 · 저장소(local / supabase)
 src/store.ts          Zustand — 저장 큐(0.6초 묶음, 실패 시 5초 뒤 재시도)
 src/components/       화면 · 상세 · 이동 대화상자

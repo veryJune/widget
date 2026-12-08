@@ -45,7 +45,10 @@ export function AnalysisView({ c }: { c: Contest }) {
       <header className="flex items-center gap-2 px-3 pt-3">
         <FileSearch size={14} className="text-lime" />
         <h3 className="text-[12px] font-bold text-mute">공고 분석</h3>
-        <span className="text-[11px] text-faint">{relative(a.analyzed_at)}</span>
+        <span className="text-[11px] text-faint">
+          {relative(a.analyzed_at)}
+          {a.by?.startsWith('gemini') && ' · Gemini 자동 분석 — 중요한 칸은 원문과 대조하세요'}
+        </span>
         <span className="flex-1" />
         <button type="button" onClick={() => setQuotes(!quotes)} className={`text-[11.5px] font-semibold ${quotes ? 'text-lime' : 'text-faint hover:text-ink'}`}>
           근거 원문 {quotes ? '숨기기' : '보기'}

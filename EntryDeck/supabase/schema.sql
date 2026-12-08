@@ -82,3 +82,47 @@ create policy "ct own events" on public.ct_events
     user_id = (select auth.uid())
     and exists (select 1 from public.ct_contests c where c.id = contest_id and c.user_id = (select auth.uid()))
   );
+
+-- 4) 자동 분석(Gemini 무료) 하루 호출 카운터 -----------------------------------
+-- 무료 한도를 넘지 않게: 서버(api/analyze.ts)가 Gemini 를 부르기 전에 ct_ai_take 로 한 칸을 먼저 가져가고,
+-- 못 가져가면(한도 소진 · 함수 없음 · 오류) Gemini 를 부르지 않습니다.
+-- 하루의 기준은 구글 무료 한도가 풀리는 태평양 시간(America/Los_Angeles) 자정입니다. 한국 날짜로 세면
+-- 구글 기준 하루에 두 번 채울 수 있어 한도를 넘을 수 있습니다.
+create table if not exists public.ct_ai_usage (
+  user_id uuid not null default auth.uid() references auth.users(id) on delete cascade,
+  day     date not null,                       -- 태평양 시간 기준 날짜
+  calls   int  not null default 0 check (calls >= 0),
+  primary key (user_id, day)
+);
+
+alter table public.ct_ai_usage enable row level security;
+
+drop policy if exists "ct own ai usage" on public.ct_ai_usage;
+create policy "ct own ai usage" on public.ct_ai_usage
+  for all to authenticated
+  using (user_id = (select auth.uid()))
+  with check (user_id = (select auth.uid()));
+
+-- 한 칸 가져오기: 한도 안이면 오늘 횟수(1~p_cap)를, 한도에 닿았거나 p_cap<1 이면 -1 을 돌려줌 (한 문장이라 동시에 눌러도 어긋나지 않음)
+create or replace function public.ct_ai_take(p_cap int)
+returns int
+language plpgsql
+security invoker
+set search_path = ''
+as $$
+declare
+  n int;
+begin
+  if p_cap is null or p_cap < 1 then
+    return -1;
+  end if;
+  insert into public.ct_ai_usage as u (user_id, day, calls)
+  values ((select auth.uid()), (now() at time zone 'America/Los_Angeles')::date, 1)
+  on conflict (user_id, day) do update set calls = u.calls + 1 where u.calls < p_cap
+  returning u.calls into n;
+  return coalesce(n, -1);
+end;
+$$;
+
+revoke all on function public.ct_ai_take(int) from public, anon;
+grant execute on function public.ct_ai_take(int) to authenticated;

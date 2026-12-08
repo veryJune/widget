@@ -1,6 +1,7 @@
 import { defineConfig, loadEnv, type Plugin } from 'vite';
 import react from '@vitejs/plugin-react';
 import tailwindcss from '@tailwindcss/vite';
+import { handleAnalyze } from './api/analyze.ts';
 import { handleSheet } from './api/sheet.ts';
 
 // 로컬 개발(npm run dev)에서도 /api/sheet 가 동작하도록 붙이는 플러그인.
@@ -12,6 +13,10 @@ function devApi(): Plugin {
       server.middlewares.use('/api/sheet', (req, res) => {
         const local = !process.env.VITE_SUPABASE_URL;
         void handleSheet(req, res, { skipAuth: local });
+      });
+      // 자동 분석(Gemini)은 로컬에서도 로그인 + Supabase 한도 카운터가 있어야 동작 (없으면 호출하지 않음)
+      server.middlewares.use('/api/analyze', (req, res) => {
+        void handleAnalyze(req, res);
       });
     },
   };

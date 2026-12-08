@@ -36,6 +36,8 @@ export interface Analysis {
   summary: string;
   questions: string[];
   analyzed_at: string;
+  /** 어떻게 분석했는가 — 비어 있으면 붙여 넣은 답(Claude), 'gemini:모델이름'이면 자동 분석 */
+  by?: string;
 }
 
 export const FIELD_LABEL: Record<keyof Analysis & string, string> = {
@@ -61,6 +63,7 @@ export const FIELD_LABEL: Record<keyof Analysis & string, string> = {
   summary: '요약',
   questions: '주최에 물어볼 것',
   analyzed_at: '분석 시각',
+  by: '분석 방식',
 };
 
 export const SCALAR_KEYS = ['title', 'host', 'organizer', 'official_url', 'theme', 'eligibility', 'apply_start', 'deadline', 'announce', 'announce_method', 'announce_where', 'prize', 'submit_method', 'filename_rule', 'ai_rule'] as const;
@@ -92,7 +95,8 @@ const SCHEMA = `{
   "questions": ["공고만으로 판단이 안 돼 주최에 물어볼 질문"]
 }`;
 
-export function buildAnalysisPrompt(c: Contest, noticeText: string): string {
+/** mode 'api' = 파일 첨부 · 웹 검색이 없는 자동 분석(Gemini). 기본 'claude' 문구는 그대로 */
+export function buildAnalysisPrompt(c: Contest, noticeText: string, mode: 'claude' | 'api' = 'claude'): string {
   const known: string[] = [];
   if (c.title) known.push(`공모전명: ${c.title}`);
   if (c.host) known.push(`주최: ${c.host}`);
@@ -108,7 +112,9 @@ export function buildAnalysisPrompt(c: Contest, noticeText: string): string {
     '</role>',
     '',
     '<source>',
-    text
+    mode === 'api'
+      ? '아래 <notice>의 공고 원문만 읽어. 파일 첨부 · 웹 검색 · 링크 열기는 쓸 수 없어. <known>의 링크를 열어 본 것처럼 쓰지 말고, 원문에 없는 값은 추측하지 말고 빈칸 + not_in_notice로 둬.'
+      : text
       ? '아래 <notice>의 공고 원문을 읽어. 같이 첨부한 파일(PDF · 포스터 이미지)이 있으면 그것도 읽고, 둘이 다르면 첨부 파일을 따르고 questions에 차이를 적어.'
       : '이 메시지에 첨부한 공고 파일(PDF · 포스터 이미지)을 읽어. 첨부가 없으면 아래 공식 링크 · 정보 페이지를 웹 검색 도구로 열어 읽고, 정정 공고가 있는지도 확인해.',
     '</source>',
@@ -180,6 +186,8 @@ export function normalizeAnalysis(raw: unknown, analyzedAt?: string): Analysis |
   a.summary = s(o.summary);
   a.questions = Array.isArray(o.questions) ? o.questions.map(s).filter(Boolean).slice(0, 20) : [];
   a.analyzed_at = analyzedAt || s(o.analyzed_at) || new Date().toISOString();
+  const by = s(o.by);
+  if (by) a.by = by.slice(0, 80);
   const found = SCALAR_KEYS.filter((k) => a[k].status === 'found').length + a.specs.length + a.judging.length;
   return found ? a : null;
 }
@@ -209,6 +217,61 @@ export function parseAnalysisReply(reply: string, now = new Date()): { ok: true;
   const analysis = normalizeAnalysis(raw, now.toISOString());
   if (!analysis) return { ok: false, error: '읽을 수 있는 칸이 하나도 없어요. 분석 프롬프트로 받은 답인지 확인해 주세요.' };
   return { ok: true, analysis };
+}
+
+/* ---------------- 근거 문장 검증 (자동 분석용) ---------------- */
+
+/** 띄어쓰기 · 문장부호 · 목록 기호 차이는 무시하고 비교하기 위한 정리 */
+function squash(t: string): string {
+  return t.normalize('NFKC').toLowerCase().replace(/[\s\u200b○●◎※▶▷■□◆◇·•・\-–—~:,.'"“”‘’()\[\]【】<>《》「」『』*#]/g, '');
+}
+
+/** Change.key → 분석 칸 (칸에 바로 들어가는 값만) */
+export const CHANGE_FIELD: Record<Change['key'], ScalarKey> = {
+  title: 'title',
+  host: 'host',
+  official_url: 'official_url',
+  deadline: 'deadline',
+  announce_at: 'announce',
+  announce_method: 'announce_method',
+  announce_url: 'announce_where',
+  prize: 'prize',
+};
+
+export interface QuoteCheck {
+  /** 값이 있는데 근거 문장(또는 값 자체)을 공고 원문에서 못 찾은 칸 — 자동으로 체크하지 말 것 */
+  unverified: ScalarKey[];
+  /** 인용이 원문에 없는 확인할 조항 · 규격 · 심사 · 서류 수 */
+  badItems: number;
+  checkedItems: number;
+}
+
+/** 모델이 적은 quote 가 실제 공고에 있는지 확인. 없으면 지어냈거나 고쳐 쓴 것이라 사람이 봐야 함 */
+export function verifyQuotes(a: Analysis, notice: string): QuoteCheck {
+  const hay = squash(notice);
+  const has = (t: string) => {
+    const x = squash(t);
+    return x.length > 0 && hay.includes(x);
+  };
+  const unverified: ScalarKey[] = [];
+  for (const k of SCALAR_KEYS) {
+    const f = a[k];
+    if (f.status !== 'found' || !f.value) continue;
+    // 근거 문장이 있으면 그것이, 없으면 값 자체가 원문에 있어야 함 (요약해 쓴 값은 확인 필요로 남음)
+    if (!(f.quote ? has(f.quote) : has(f.value))) unverified.push(k);
+  }
+  let bad = 0;
+  let checked = 0;
+  const check = (quote: string) => {
+    if (!quote) return;
+    checked++;
+    if (!has(quote)) bad++;
+  };
+  a.clauses.forEach((x) => check(x.quote));
+  a.specs.forEach((x) => check(x.quote));
+  a.judging.forEach((x) => check(x.quote));
+  a.documents.forEach((x) => check(x.quote));
+  return { unverified, badItems: bad, checkedItems: checked };
 }
 
 /* ---------------- 공모전 칸에 반영 ---------------- */

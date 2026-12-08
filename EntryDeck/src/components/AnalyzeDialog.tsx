@@ -1,7 +1,8 @@
 // 공고 분석 — 프롬프트 복사 → 내 Claude에서 실행 → 답 붙여넣기 → 칸 채우기 (결정 4 = B)
 import { useEffect, useMemo, useState, type ReactNode } from 'react';
-import { Check, ClipboardPaste, Copy, ExternalLink } from 'lucide-react';
-import { buildAnalysisPrompt, missingFields, parseAnalysisReply, proposeChanges, type Analysis, type Change } from '../lib/analysis';
+import { Check, ClipboardPaste, Copy, ExternalLink, Sparkles } from 'lucide-react';
+import { aiAnalyze } from '../lib/aiApi';
+import { buildAnalysisPrompt, CHANGE_FIELD, FIELD_LABEL, missingFields, parseAnalysisReply, proposeChanges, verifyQuotes, type Analysis, type Change, type QuoteCheck } from '../lib/analysis';
 import { copyText } from '../lib/clipboard';
 import { noticeOf } from '../lib/fromSheet';
 import { desktopLink } from '../lib/kickoff';
@@ -39,10 +40,11 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
   const [notice, setNotice] = useState(c.notice_text);
   const [reply, setReply] = useState('');
   const [copied, setCopied] = useState(false);
-  const [result, setResult] = useState<{ analysis: Analysis; changes: Change[] } | null>(null);
+  const [result, setResult] = useState<{ analysis: Analysis; changes: Change[]; check?: QuoteCheck } | null>(null);
   const [error, setError] = useState('');
   const [picked, setPicked] = useState<Set<string>>(new Set());
   const [loading, setLoading] = useState(false);
+  const [aiBusy, setAiBusy] = useState(false);
 
   // 원문은 잠깐 멈췄을 때 저장
   useEffect(() => {
@@ -78,7 +80,7 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
     setCopied(true);
     setTimeout(() => setCopied(false), 1800);
   };
-  const read = (text = reply) => {
+  const read = (text = reply, by?: string) => {
     const r = parseAnalysisReply(text);
     if (!r.ok) {
       setError(r.error);
@@ -86,9 +88,30 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
       return;
     }
     setError('');
-    const changes = proposeChanges(c, r.analysis);
-    setResult({ analysis: r.analysis, changes });
-    setPicked(new Set(changes.filter((x) => x.suggested).map((x) => x.key)));
+    const analysis = by ? { ...r.analysis, by } : r.analysis;
+    const changes = proposeChanges(c, analysis);
+    // 자동 분석은 모델이 적은 근거 문장이 공고에 실제로 있는지 확인 — 못 찾은 칸은 기본으로 체크하지 않음
+    const check = by ? verifyQuotes(analysis, notice) : undefined;
+    const doubtful = new Set(check?.unverified ?? []);
+    setResult({ analysis, changes, check });
+    setPicked(new Set(changes.filter((x) => x.suggested && !doubtful.has(CHANGE_FIELD[x.key])).map((x) => x.key)));
+  };
+  // 자동 분석(Gemini 무료): 한 번 누르면 한 번만 부름 — 진행 중에는 다시 못 누르게 막음
+  const runAi = async () => {
+    if (aiBusy || !notice.trim()) return;
+    setAiBusy(true);
+    setError('');
+    try {
+      const r = await aiAnalyze(buildAnalysisPrompt(c, notice, 'api'));
+      setReply(r.text);
+      read(r.text, `gemini:${r.model}`);
+      toast(`자동 분석 완료 · 오늘 ${r.used}/${r.cap}회 사용`);
+    } catch (e) {
+      setResult(null);
+      setError((e as Error).message);
+    } finally {
+      setAiBusy(false);
+    }
   };
   const pasteFromClipboard = async () => {
     try {
@@ -122,21 +145,35 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
         )}
       </Step>
 
-      <Step n={2} title="분석 프롬프트를 Claude에서 실행" hint="새 대화에 붙여 넣고, 공고 PDF · 포스터가 있으면 같이 첨부하세요. 원문이 없으면 웹 검색을 켜 두면 공식 링크를 열어 읽어요.">
-        <div className="flex flex-wrap items-center gap-2">
-          <Button variant="primary" onClick={() => void copy()}>
-            {copied ? <Check size={15} /> : <Copy size={15} />} {copied ? '복사됨' : '분석 프롬프트 복사'}
-          </Button>
-          {link && (
-            <a href={link} className="hidden h-10 items-center gap-1.5 rounded-lg bg-raise px-4 text-[14px] font-semibold text-ink hover:bg-line md:inline-flex">
-              <ExternalLink size={15} /> Claude 데스크톱 앱에서 열기
-            </a>
-          )}
-          <span className="num text-[12px] text-faint">{prompt.length.toLocaleString()}자</span>
+      <Step n={2} title="분석하기" hint="자동 분석은 위 원문 글만 읽어요(PDF · 포스터 · 링크는 못 읽음). 그런 공고는 아래 Claude 방법을 쓰세요.">
+        <div className="space-y-3">
+          <div>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant="primary" onClick={() => void runAi()} disabled={aiBusy || !notice.trim()}>
+                <Sparkles size={15} /> {aiBusy ? '분석 중… (최대 50초)' : '자동 분석 (Gemini 무료)'}
+              </Button>
+              {!notice.trim() && <span className="text-[12px] text-faint">공고 원문이 있어야 해요 — 위에서 가져오거나 붙여 넣기</span>}
+            </div>
+            <p className="mt-1 text-[12px] leading-relaxed text-faint">하루 한도가 있어요. 무료 티어에 보낸 글은 구글이 서비스 개선에 쓸 수 있어요 — 메모 · 내부 정보는 보내지 않고 공고 글만 보내요.</p>
+          </div>
+          <div>
+            <p className="mb-1 text-[12px] font-bold text-mute">또는 Claude에서 직접 — 새 대화에 붙여 넣고, 공고 PDF · 포스터가 있으면 같이 첨부 (원문이 없으면 웹 검색을 켜 두면 공식 링크를 열어 읽어요)</p>
+            <div className="flex flex-wrap items-center gap-2">
+              <Button variant={notice.trim() ? 'quiet' : 'primary'} onClick={() => void copy()}>
+                {copied ? <Check size={15} /> : <Copy size={15} />} {copied ? '복사됨' : '분석 프롬프트 복사'}
+              </Button>
+              {link && (
+                <a href={link} className="hidden h-10 items-center gap-1.5 rounded-lg bg-raise px-4 text-[14px] font-semibold text-ink hover:bg-line md:inline-flex">
+                  <ExternalLink size={15} /> Claude 데스크톱 앱에서 열기
+                </a>
+              )}
+              <span className="num text-[12px] text-faint">{prompt.length.toLocaleString()}자</span>
+            </div>
+          </div>
         </div>
       </Step>
 
-      <Step n={3} title="Claude의 답을 붙여 넣기" hint="```json 코드 블록이 들어 있는 답 전체를 그대로 붙여 넣으면 돼요.">
+      <Step n={3} title="Claude의 답을 붙여 넣기 (자동 분석을 썼으면 건너뛰기)" hint="```json 코드 블록이 들어 있는 답 전체를 그대로 붙여 넣으면 돼요.">
         <div className="space-y-2">
           <textarea
             className={`${textareaCls} h-[110px] font-mono text-[12px]`}
@@ -169,6 +206,17 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
             {miss.notInNotice.length > 0 && <span className="block text-faint">공고에 없음: {miss.notInNotice.join(', ')}</span>}
             {miss.unreadable.length > 0 && <span className="block text-amber">읽기 실패: {miss.unreadable.join(', ')} — 원문을 다시 확인하세요</span>}
           </p>
+          {result.check && (result.check.unverified.length > 0 || result.check.badItems > 0) && (
+            <p className="rounded-lg border border-amber/30 bg-amber/10 px-3 py-2 text-[12.5px] leading-relaxed text-amber">
+              {result.check.unverified.length > 0 && <span className="block">근거를 공고 원문에서 못 찾은 칸(체크 해제됨 — 원문과 대조 후 직접 체크): {result.check.unverified.map((k) => FIELD_LABEL[k]).join(', ')}</span>}
+              {result.check.badItems > 0 && (
+                <span className="block">
+                  규격 · 심사 · 서류 · 조항 인용 {result.check.checkedItems}건 중 {result.check.badItems}건이 원문에 없어요 — 저장 후 해당 항목을 원문과 대조하세요
+                </span>
+              )}
+            </p>
+          )}
+          {result.check && result.check.unverified.length === 0 && result.check.badItems === 0 && <p className="text-[12px] text-faint">모델이 적은 근거 문장이 모두 공고 원문에서 확인됐어요.</p>}
           {result.changes.length > 0 ? (
             <div>
               <p className="mb-1.5 text-[12px] font-bold text-mute">공모전 칸에 넣을 값</p>
@@ -194,6 +242,7 @@ function AnalyzeBody({ contestId, onDone }: { contestId: string; onDone: () => v
                           {ch.from && <span className="text-faint line-through">{ch.from}</span>}
                           {ch.from && <span className="text-faint"> → </span>}
                           <span className="text-ink">{ch.to}</span>
+                          {result.check?.unverified.includes(CHANGE_FIELD[ch.key]) && <span className="ml-1.5 text-[11px] text-amber">근거 확인 필요</span>}
                         </span>
                       </label>
                     </li>
