@@ -3655,33 +3655,86 @@ function safeEqual_(a, b) {
 // 1차 진단(12-08)으로 확인한 것: 모두의공모 후기 게시판은 HTTP 200 · 서버 렌더링(링크 72) · robots.txt가 /front/epilogue 를 막지 않음,
 // 라우드소싱 목록은 HTML이 7.6천 자뿐이라 자바스크립트로 그리는 화면(링크 0).
 // 2차 진단은 목록 구조(링크 모양 · 데이터 주소 흔적)만 덤프함. dump: 'anchors' | 'endpoints'
-// 2차 진단 결과: 모두의공모 후기 게시판 화면은 목록을 /front/epilogue/epilogueNewList.do 로 따로 불러와 그림.
-// 3차 진단은 ① 화면 스크립트에서 그 주소 주변(보내는 값)을 보여 주고 ② 그 주소에 1번만 시험 요청을 보내 응답 모양을 봄.
-// 라우드소싱은 화면을 스크립트 번들로 그리는 앱이라 이번엔 더 파지 않음(진단 1회분만 유지).
+// 3차 진단 결과: 모두의공모 후기 목록은 /front/epilogue/epilogueNewList.do 에 화면의 폼(bbsListFrm) 값을 전부 POST 해서 받는 HTML 조각이고,
+// 값을 추측해 보낸 시험 요청은 목록이 아닌 일반 페이지('모두의 광장', CSRF 메타 포함)를 돌려받음 → 세션 쿠키 + CSRF 토큰이 필요한 구조.
+// 4차 진단은 브라우저와 같은 순서로 ① 목록 페이지를 받아 쿠키 · CSRF · 폼 칸을 읽고 ② 그 값 그대로 POST 해서 응답(목록 조각)을 요약함. 요청은 모두의공모에 2번.
+// 라우드소싱은 화면을 스크립트 번들로 그리는 앱이라 더 파지 않음(진단 1회분만 유지).
 const MODU_LIST_PAGE = 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527';
+const MODU_LIST_DATA = 'https://modu.go.kr/front/epilogue/epilogueNewList.do';
 const PROBE_TARGETS = [
-  { name: '모두의공모 후기 게시판', url: MODU_LIST_PAGE, dump: 'both', context: 'epilogueNewList.do' },
-  {
-    name: '모두의공모 후기 목록 데이터(시험 요청 1번 · 보내는 값은 추측)',
-    url: 'https://modu.go.kr/front/epilogue/epilogueNewList.do',
-    post: { menu_id: '527', pagetype: 'bbs', pageIndex: '1', currentPageNo: '1' },
-    referer: MODU_LIST_PAGE,
-    dump: 'sample'
-  },
   { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/', dump: 'endpoints' }
 ];
+const PROBE_UA = {
+  'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+  'Accept-Language': 'ko-KR,ko;q=0.9'
+};
 
-// 찾는 글자 주변을 앞뒤 radius 글자씩, 최대 2곳 보여 줌 (화면 스크립트가 어떤 값을 보내는지 보는 용도)
-function probeContext_(body, needle, radius) {
-  const out = [];
-  let from = 0;
-  for (let n = 0; n < 2; n++) {
-    const at = body.indexOf(needle, from);
-    if (at < 0) break;
-    out.push('    … ' + body.slice(Math.max(0, at - radius), at + needle.length + radius).replace(/\s+/g, ' ') + ' …');
-    from = at + needle.length;
-  }
-  return out;
+// Set-Cookie 머리글(문자열 또는 배열)에서 'name=value' 만 뽑음
+function cookiesFrom_(headers) {
+  const raw = headers && (headers['Set-Cookie'] || headers['set-cookie']);
+  const list = Array.isArray(raw) ? raw : raw ? [raw] : [];
+  return list.map(c => String(c).split(';')[0].trim()).filter(c => c.indexOf('=') > 0);
+}
+
+// <meta name="_csrf" content="…"> 계열 (스프링 시큐리티)
+function probeCsrf_(html) {
+  const meta = name => {
+    const m = html.match(new RegExp('<meta\\s+name=["\']' + name + '["\']\\s+content=["\']([^"\']*)["\']', 'i'));
+    return m ? m[1] : '';
+  };
+  return { token: meta('_csrf'), header: meta('_csrf_header') || 'X-CSRF-TOKEN' };
+}
+
+// <form id=formId> 안의 input 이름 → 값 (브라우저의 serialize() 와 같은 재료). 폼이 없으면 null
+function probeFormFields_(html, formId) {
+  const form = html.match(new RegExp('<form[^>]*id=["\']' + formId + '["\'][\\s\\S]*?</form>', 'i'));
+  if (!form) return null;
+  const fields = {};
+  (form[0].match(/<input\b[^>]*>/gi) || []).forEach(tag => {
+    const type = (tag.match(/\btype=["']([^"']+)["']/i) || [])[1] || 'text';
+    if (/^(button|submit|image|reset|file)$/i.test(type)) return;
+    const name = (tag.match(/\bname=["']([^"']+)["']/i) || [])[1];
+    if (!name) return;
+    if (/^(checkbox|radio)$/i.test(type) && !/\bchecked\b/i.test(tag)) return;
+    const value = (tag.match(/\bvalue=["']([^"']*)["']/i) || [])[1];
+    fields[name] = value === undefined ? '' : value;
+  });
+  return fields;
+}
+
+// 목록 응답 조각 요약: 글자만 · 건수 표시 · 링크 모양 · 목록 요소 수
+function probeListSummary_(html) {
+  const text = html.replace(/<script[\s\S]*?<\/script>|<style[\s\S]*?<\/style>/gi, ' ').replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim();
+  const total = text.match(/총\s*([\d,]+)\s*건/);
+  return [
+    `    목록 요소: li ${(html.match(/<li[\s>]/gi) || []).length} · tr ${(html.match(/<tr[\s>]/gi) || []).length} · 링크 ${(html.match(/<a\s[^>]*href/gi) || []).length}${total ? ' · 건수 표시 ' + total[0] : ''}`,
+    '    글자만 앞부분: ' + text.slice(0, 700)
+  ].concat(['    링크:'], probeAnchors_(html, 0, 10));
+}
+
+function probeModuList_() {
+  const name = '모두의공모 후기 게시판(세션·CSRF 흐름)';
+  const started = Date.now();
+  const first = UrlFetchApp.fetch(MODU_LIST_PAGE, { method: 'get', headers: PROBE_UA, followRedirects: true, muteHttpExceptions: true });
+  const body1 = first.getContentText('UTF-8') || '';
+  const cookies = cookiesFrom_(first.getAllHeaders ? first.getAllHeaders() : first.getHeaders());
+  const csrf = probeCsrf_(body1);
+  const fields = probeFormFields_(body1, 'bbsListFrm');
+  const out = [
+    `${name} → 1) 목록 페이지 HTTP ${first.getResponseCode()} · ${body1.length.toLocaleString()}자 · ${Date.now() - started}ms · 쿠키 이름: ${cookies.map(c => c.split('=')[0]).join(',') || '없음'} · CSRF 토큰 ${csrf.token ? '있음' : '없음'}(${csrf.header})`,
+    '    bbsListFrm 칸: ' + (fields ? Object.keys(fields).map(k => `${k}=${String(fields[k]).slice(0, 24)}`).join(' , ') || '(칸 없음)' : '폼을 못 찾음')
+  ];
+  if (!fields) return out.join('\n');
+
+  safeSleep_(1000);
+  const headers = Object.assign({}, PROBE_UA, { 'X-Requested-With': 'XMLHttpRequest', Referer: MODU_LIST_PAGE });
+  if (cookies.length) headers.Cookie = cookies.join('; ');
+  if (csrf.token) headers[csrf.header] = csrf.token;
+  const second = UrlFetchApp.fetch(MODU_LIST_DATA, { method: 'post', headers, payload: fields, followRedirects: true, muteHttpExceptions: true });
+  const body2 = second.getContentText('UTF-8') || '';
+  const type = String((second.getHeaders() || {})['Content-Type'] || '').split(';')[0];
+  out.push(`    2) 목록 데이터 POST → HTTP ${second.getResponseCode()} · ${body2.length.toLocaleString()}자 · ${type}`);
+  return out.concat(probeListSummary_(body2)).join('\n');
 }
 
 // 링크 모양만 뽑음(글자 36자 · 주소 80자까지). skip: 앞쪽 몇 개를 건너뜀(상단 메뉴가 앞을 차지함), max: 최대 개수
@@ -3728,47 +3781,27 @@ function probeEndpoints_(body) {
 
 function probeSources() {
   const lines = [];
-  PROBE_TARGETS.forEach((target, index) => {
-    if (index > 0) safeSleep_(1000);
+  try {
+    lines.push(probeModuList_());
+  } catch (error) {
+    lines.push(`모두의공모 후기 게시판(세션·CSRF 흐름) → 실패: ${error && error.message ? error.message : error}`);
+  }
+  PROBE_TARGETS.forEach(target => {
+    safeSleep_(1000);
     const started = Date.now();
     try {
-      const headers = {
-        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-        'Accept-Language': 'ko-KR,ko;q=0.9'
-      };
-      const request = { method: target.post ? 'post' : 'get', headers, followRedirects: true, muteHttpExceptions: true };
-      if (target.post) {
-        request.payload = target.post;
-        headers['X-Requested-With'] = 'XMLHttpRequest';
-        if (target.referer) headers.Referer = target.referer;
-      }
-      const response = UrlFetchApp.fetch(target.url, request);
+      const response = UrlFetchApp.fetch(target.url, { method: 'get', headers: PROBE_UA, followRedirects: true, muteHttpExceptions: true });
       const code = response.getResponseCode();
       const body = response.getContentText('UTF-8') || '';
       const type = String((response.getHeaders() || {})['Content-Type'] || '');
       let line = `${target.name} → HTTP ${code} · ${body.length.toLocaleString()}자 · ${type.split(';')[0]} · ${Date.now() - started}ms`;
-      if (target.robots) {
-        line += '\n    ' + body.replace(/\r/g, '').split('\n').filter(Boolean).slice(0, 12).join('\n    ');
-      } else {
-        const rows = (body.match(/<tr[\s>]/gi) || []).length;
-        const links = (body.match(/<a\s[^>]*href/gi) || []).length;
-        const ajax = /\.ajax|\$\.ajax|fetch\(|XMLHttpRequest|\.json/i.test(body);
-        const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
-        line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
-        line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
-        if (target.dump === 'sample') {
-          line += '\n    응답 앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 700);
-        }
-        if (target.context) {
-          line += '\n    화면 스크립트에서 "' + target.context + '" 주변:\n' + (probeContext_(body, target.context, 320).join('\n') || '    없음');
-        }
-        if (target.dump === 'both') {
-          line += '\n    스크립트가 부르는 주소: ' + (probeAjax_(body).join(' , ') || '없음');
-          // 앞 40개 안팎은 상단 메뉴라 건너뛰고, 그 뒤 링크(게시물 링크가 있다면 여기)만 봄
-          line += '\n    본문 쪽 링크(메뉴 건너뜀):\n' + (probeAnchors_(body, 40, 16).join('\n') || '    없음');
-        }
-        if (target.dump === 'endpoints') line += '\n' + probeEndpoints_(body).join('\n');
-      }
+      const rows = (body.match(/<tr[\s>]/gi) || []).length;
+      const links = (body.match(/<a\s[^>]*href/gi) || []).length;
+      const ajax = /\.ajax|\$\.ajax|fetch\(|XMLHttpRequest|\.json/i.test(body);
+      const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
+      line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
+      line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
+      if (target.dump === 'endpoints') line += '\n' + probeEndpoints_(body).join('\n');
       lines.push(line);
     } catch (error) {
       lines.push(`${target.name} → 실패: ${error && error.message ? error.message : error}`);

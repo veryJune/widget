@@ -611,24 +611,54 @@ check('원문 보충은 호출당 3건까지, pending은 캐시만 붙이고 새
   assert.ok(res.ok);
   assert.strictEqual(env.fetchLog.slice(before).filter(u => u.indexOf('/view/contest/') >= 0).length, 0);
 });
-check('진단: 새 소스 접근 확인은 시트를 바꾸지 않고 한 주소당 1번만 요청', () => {
+check('진단: 새 소스 접근 확인 — 폼이 없는 페이지면 모두의공모는 1번만 요청하고 POST 하지 않음', () => {
   const before = env.fetchLog.length;
   const rep = ctx.probeSources();
   const probed = env.fetchLog.slice(before);
-  assert.strictEqual(probed.length, 3);
-  assert.ok(probed.some(u => u.indexOf('epilogueNewList.do') >= 0 && u.indexOf('Page') < 0), '목록 데이터 주소에 시험 요청 1번');
+  assert.strictEqual(probed.length, 2);
   assert.ok(probed.some(u => u.indexOf('modu.go.kr') >= 0) && probed.some(u => u.indexOf('loud.kr') >= 0));
-  assert.ok(/모두의공모 후기 게시판 → HTTP/.test(rep));
+  assert.ok(/모두의공모 후기 게시판\(세션·CSRF 흐름\) → 1\) 목록 페이지 HTTP/.test(rep));
+  assert.ok(/폼을 못 찾음/.test(rep));
 });
-check('진단 덤프: 링크 모양 · 스크립트/데이터 주소 흔적 뽑기', () => {
+check('진단 흐름: 쿠키 · CSRF · 폼 칸을 읽어 그대로 POST (브라우저와 같은 순서)', () => {
+  const page = '<html><head><meta name="_csrf" content="TOK123"/><meta name="_csrf_header" content="X-CSRF-TOKEN"/></head><body>'
+    + '<form id="bbsListFrm" method="post"><input type="hidden" name="menu_id" value="527"/><input type="hidden" name="pageIndex" value="1">'
+    + '<input type="text" name="search_txt" value=""><input type="checkbox" name="off" value="y"><input type="checkbox" name="on" value="y" checked><input type="button" name="btn" value="x"></form></body></html>';
+  const list = '<ul><li><a href="/front/epilogue/view.do?id=9">후기 아홉</a></li><li><a href="/front/epilogue/view.do?id=8">후기 여덟</a></li></ul> 총 23건';
+  const calls = [];
+  const original = ctx.UrlFetchApp.fetch;
+  ctx.UrlFetchApp.fetch = (url, opts) => {
+    calls.push({ url, opts });
+    const isList = url.indexOf('epilogueNewList.do') >= 0 && opts.method === 'post';
+    return {
+      getResponseCode: () => 200,
+      getContentText: () => (isList ? list : url.indexOf('loud.kr') >= 0 ? '<html></html>' : page),
+      getHeaders: () => ({ 'Content-Type': 'text/html;charset=UTF-8' }),
+      getAllHeaders: () => ({ 'Content-Type': 'text/html', 'Set-Cookie': ['JSESSIONID=abc123; Path=/; HttpOnly', 'WMONID=w1; Max-Age=3600'] })
+    };
+  };
+  try {
+    const rep = ctx.probeSources();
+    const post = calls.find(c => c.opts.method === 'post');
+    assert.ok(post, 'POST 가 나가야 함');
+    assert.strictEqual(post.opts.headers.Cookie, 'JSESSIONID=abc123; WMONID=w1');
+    assert.strictEqual(post.opts.headers['X-CSRF-TOKEN'], 'TOK123');
+    assert.ok(post.opts.headers.Referer.indexOf('epilogueNewListPage.do') >= 0);
+    assert.strictEqual(JSON.stringify(post.opts.payload), JSON.stringify({ menu_id: '527', pageIndex: '1', search_txt: '', on: 'y' }));
+    assert.ok(/쿠키 이름: JSESSIONID,WMONID/.test(rep) && /CSRF 토큰 있음/.test(rep));
+    assert.ok(!/TOK123/.test(rep) && !/abc123/.test(rep), '토큰 · 쿠키 값은 로그에 남기지 않음');
+    assert.ok(/건수 표시 총 23건/.test(rep) && /li 2/.test(rep) && /view\.do\?id=9 \| 후기 아홉/.test(rep));
+  } finally {
+    ctx.UrlFetchApp.fetch = original;
+  }
+});
+check('진단 도우미: 쿠키 · CSRF · 폼 칸 · 링크 · 스크립트 주소', () => {
+  assert.strictEqual(JSON.stringify(ctx.cookiesFrom_({ 'Set-Cookie': 'A=1; Path=/' })), JSON.stringify(['A=1']));
+  assert.strictEqual(ctx.probeFormFields_('<p>없음</p>', 'bbsListFrm'), null);
+  assert.strictEqual(ctx.probeCsrf_('<meta name="x" content="y">').token, '');
   const a = ctx.probeAnchors_('<ul><li><a href="/front/epilogue/view.do?id=1"><span>첫 후기</span></a></li><li><a href="#"> </a></li></ul>');
   assert.strictEqual(a.length, 1);
   assert.ok(/view\.do\?id=1 \| 첫 후기/.test(a[0]));
-  const ctxLines = ctx.probeContext_('aaa $.post("/front/epilogue/epilogueNewList.do", {menu_id: 527}) bbb', 'epilogueNewList.do', 20);
-  assert.strictEqual(ctxLines.length, 1);
-  assert.ok(/menu_id: 527/.test(ctxLines[0]));
-  assert.strictEqual(ctx.probeContext_('없음', 'epilogueNewList.do', 20).length, 0);
-  // 메뉴 링크를 건너뛰고 본문 링크만 · 스크립트가 부르는 주소 뽑기
   const nav = '<a href="/m1">메뉴1</a><a href="/m2">메뉴2</a><a href="/front/epilogue/view.do?seq=7">후기 7</a>';
   assert.strictEqual(JSON.stringify(ctx.probeAnchors_(nav, 2, 5).map(l => l.split('|')[1].trim())), JSON.stringify(['후기 7']));
   const ajax = ctx.probeAjax_('<script>$.ajax({url: "/front/epilogue/epilogueNewListAjax.do?menu_id=527", type:"post"}); var x="/a/b.do";</script><script src="/x.js"></script>');
