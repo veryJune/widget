@@ -3655,10 +3655,34 @@ function safeEqual_(a, b) {
 // 1차 진단(12-08)으로 확인한 것: 모두의공모 후기 게시판은 HTTP 200 · 서버 렌더링(링크 72) · robots.txt가 /front/epilogue 를 막지 않음,
 // 라우드소싱 목록은 HTML이 7.6천 자뿐이라 자바스크립트로 그리는 화면(링크 0).
 // 2차 진단은 목록 구조(링크 모양 · 데이터 주소 흔적)만 덤프함. dump: 'anchors' | 'endpoints'
+// 2차 진단 결과: 모두의공모 후기 게시판 화면은 목록을 /front/epilogue/epilogueNewList.do 로 따로 불러와 그림.
+// 3차 진단은 ① 화면 스크립트에서 그 주소 주변(보내는 값)을 보여 주고 ② 그 주소에 1번만 시험 요청을 보내 응답 모양을 봄.
+// 라우드소싱은 화면을 스크립트 번들로 그리는 앱이라 이번엔 더 파지 않음(진단 1회분만 유지).
+const MODU_LIST_PAGE = 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527';
 const PROBE_TARGETS = [
-  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527', dump: 'both' },
+  { name: '모두의공모 후기 게시판', url: MODU_LIST_PAGE, dump: 'both', context: 'epilogueNewList.do' },
+  {
+    name: '모두의공모 후기 목록 데이터(시험 요청 1번 · 보내는 값은 추측)',
+    url: 'https://modu.go.kr/front/epilogue/epilogueNewList.do',
+    post: { menu_id: '527', pagetype: 'bbs', pageIndex: '1', currentPageNo: '1' },
+    referer: MODU_LIST_PAGE,
+    dump: 'sample'
+  },
   { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/', dump: 'endpoints' }
 ];
+
+// 찾는 글자 주변을 앞뒤 radius 글자씩, 최대 2곳 보여 줌 (화면 스크립트가 어떤 값을 보내는지 보는 용도)
+function probeContext_(body, needle, radius) {
+  const out = [];
+  let from = 0;
+  for (let n = 0; n < 2; n++) {
+    const at = body.indexOf(needle, from);
+    if (at < 0) break;
+    out.push('    … ' + body.slice(Math.max(0, at - radius), at + needle.length + radius).replace(/\s+/g, ' ') + ' …');
+    from = at + needle.length;
+  }
+  return out;
+}
 
 // 링크 모양만 뽑음(글자 36자 · 주소 80자까지). skip: 앞쪽 몇 개를 건너뜀(상단 메뉴가 앞을 차지함), max: 최대 개수
 function probeAnchors_(body, skip, max) {
@@ -3708,15 +3732,17 @@ function probeSources() {
     if (index > 0) safeSleep_(1000);
     const started = Date.now();
     try {
-      const response = UrlFetchApp.fetch(target.url, {
-        method: 'get',
-        headers: {
-          'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
-          'Accept-Language': 'ko-KR,ko;q=0.9'
-        },
-        followRedirects: true,
-        muteHttpExceptions: true
-      });
+      const headers = {
+        'User-Agent': 'Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 Chrome/120 Safari/537.36',
+        'Accept-Language': 'ko-KR,ko;q=0.9'
+      };
+      const request = { method: target.post ? 'post' : 'get', headers, followRedirects: true, muteHttpExceptions: true };
+      if (target.post) {
+        request.payload = target.post;
+        headers['X-Requested-With'] = 'XMLHttpRequest';
+        if (target.referer) headers.Referer = target.referer;
+      }
+      const response = UrlFetchApp.fetch(target.url, request);
       const code = response.getResponseCode();
       const body = response.getContentText('UTF-8') || '';
       const type = String((response.getHeaders() || {})['Content-Type'] || '');
@@ -3730,6 +3756,12 @@ function probeSources() {
         const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
         line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
         line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
+        if (target.dump === 'sample') {
+          line += '\n    응답 앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 700);
+        }
+        if (target.context) {
+          line += '\n    화면 스크립트에서 "' + target.context + '" 주변:\n' + (probeContext_(body, target.context, 320).join('\n') || '    없음');
+        }
         if (target.dump === 'both') {
           line += '\n    스크립트가 부르는 주소: ' + (probeAjax_(body).join(' , ') || '없음');
           // 앞 40개 안팎은 상단 메뉴라 건너뛰고, 그 뒤 링크(게시물 링크가 있다면 여기)만 봄

@@ -615,7 +615,8 @@ check('진단: 새 소스 접근 확인은 시트를 바꾸지 않고 한 주소
   const before = env.fetchLog.length;
   const rep = ctx.probeSources();
   const probed = env.fetchLog.slice(before);
-  assert.strictEqual(probed.length, 2);
+  assert.strictEqual(probed.length, 3);
+  assert.ok(probed.some(u => u.indexOf('epilogueNewList.do') >= 0 && u.indexOf('Page') < 0), '목록 데이터 주소에 시험 요청 1번');
   assert.ok(probed.some(u => u.indexOf('modu.go.kr') >= 0) && probed.some(u => u.indexOf('loud.kr') >= 0));
   assert.ok(/모두의공모 후기 게시판 → HTTP/.test(rep));
 });
@@ -623,6 +624,10 @@ check('진단 덤프: 링크 모양 · 스크립트/데이터 주소 흔적 뽑�
   const a = ctx.probeAnchors_('<ul><li><a href="/front/epilogue/view.do?id=1"><span>첫 후기</span></a></li><li><a href="#"> </a></li></ul>');
   assert.strictEqual(a.length, 1);
   assert.ok(/view\.do\?id=1 \| 첫 후기/.test(a[0]));
+  const ctxLines = ctx.probeContext_('aaa $.post("/front/epilogue/epilogueNewList.do", {menu_id: 527}) bbb', 'epilogueNewList.do', 20);
+  assert.strictEqual(ctxLines.length, 1);
+  assert.ok(/menu_id: 527/.test(ctxLines[0]));
+  assert.strictEqual(ctx.probeContext_('없음', 'epilogueNewList.do', 20).length, 0);
   // 메뉴 링크를 건너뛰고 본문 링크만 · 스크립트가 부르는 주소 뽑기
   const nav = '<a href="/m1">메뉴1</a><a href="/m2">메뉴2</a><a href="/front/epilogue/view.do?seq=7">후기 7</a>';
   assert.strictEqual(JSON.stringify(ctx.probeAnchors_(nav, 2, 5).map(l => l.split('|')[1].trim())), JSON.stringify(['후기 7']));
