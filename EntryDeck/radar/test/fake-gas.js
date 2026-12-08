@@ -67,6 +67,43 @@ class FakeRange {
   setFontWeights(v) { if (v.length !== this.rows) throw new Error('setFontWeights size'); return this.self(); }
   setDataValidation(rule) { this.each((r, c) => this.sheet.validation.set(r + ',' + c, rule)); return this.self(); }
   clearDataValidations() { this.each((r, c) => this.sheet.validation.delete(r + ',' + c)); return this.self(); }
+  // 시트 정렬 흉내: 행 전체(값 · 배경 · 검증)가 함께 움직임. column은 시트 기준 열 번호
+  sort(spec) {
+    const specs = Array.isArray(spec) ? spec : [spec];
+    const keyCol = s => (typeof s === 'number' ? s : s.column);
+    const asc = s => (typeof s === 'number' ? true : s.ascending !== false);
+    const grab = r => {
+      const cells = [], bg = [], val = [];
+      for (let c = this.col; c < this.col + this.cols; c++) {
+        const k = r + ',' + c;
+        cells.push(this.sheet.cells.get(k));
+        bg.push(this.sheet.bg.get(k));
+        val.push(this.sheet.validation.get(k));
+      }
+      return { cells, bg, val };
+    };
+    const rows = [];
+    for (let r = this.row; r < this.row + this.rows; r++) rows.push(grab(r));
+    rows.sort((a, b) => {
+      for (const s of specs) {
+        const i = keyCol(s) - this.col;
+        const x = a.cells[i], y = b.cells[i];
+        if (x === y) continue;
+        const cmp = x === undefined ? 1 : y === undefined ? -1 : (x < y ? -1 : 1);
+        return asc(s) ? cmp : -cmp;
+      }
+      return 0;
+    });
+    rows.forEach((row, n) => {
+      for (let j = 0; j < this.cols; j++) {
+        const k = (this.row + n) + ',' + (this.col + j);
+        for (const [store, v] of [[this.sheet.cells, row.cells[j]], [this.sheet.bg, row.bg[j]], [this.sheet.validation, row.val[j]]]) {
+          if (v === undefined) store.delete(k); else store.set(k, v);
+        }
+      }
+    });
+    return this.self();
+  }
   getRow() { return this.row; }
   getColumn() { return this.col; }
   getNumRows() { return this.rows; }
@@ -95,6 +132,15 @@ class FakeSheet {
   getMaxColumns() { return this.maxCols; }
   insertRowsAfter(after, n) { this.maxRows += n; }
   insertColumnsAfter(after, n) { this.maxCols += n; }
+  // 끝 열 뒤에만 넣고 끝 열만 지우는 경우를 흉내 (정렬용 임시 열)
+  insertColumnAfter(after) { if (after !== this.maxCols) throw new Error('fake: 끝 열 뒤만 지원'); this.maxCols += 1; }
+  deleteColumn(c) {
+    if (c !== this.maxCols) throw new Error('fake: 끝 열만 지원');
+    for (const m of [this.cells, this.bg, this.validation]) {
+      for (const k of [...m.keys()]) if (+k.split(',')[1] === c) m.delete(k);
+    }
+    this.maxCols -= 1;
+  }
   getLastRow() { let m = 0; for (const k of this.cells.keys()) { const r = +k.split(',')[0]; if (r > m) m = r; } return m; }
   getLastColumn() { let m = 0; for (const k of this.cells.keys()) { const c = +k.split(',')[1]; if (c > m) m = c; } return m; }
   getRange(a, b, c, d) {
@@ -215,7 +261,11 @@ function createEnv(options) {
     prompt() { const t = this.promptText; return { getSelectedButton: () => 'OK', getResponseText: () => t }; },
     alerts: [],
     alert(...args) { this.alerts.push(args); return 'YES'; },
-    createMenu() { const m = { addItem: () => m, addSeparator: () => m, addToUi: () => m }; return m; }
+    createMenu(title) {
+      const m = { title, items: [], subs: [], addItem(label, fn) { m.items.push([label, fn]); return m; }, addSeparator: () => m, addSubMenu(s) { m.subs.push(s); return m; }, addToUi() { ui.menus.push(m); return m; } };
+      return m;
+    },
+    menus: [],
   };
 
   const env = {

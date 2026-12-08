@@ -615,9 +615,89 @@ check('진단: 새 소스 접근 확인은 시트를 바꾸지 않고 한 주소
   const before = env.fetchLog.length;
   const rep = ctx.probeSources();
   const probed = env.fetchLog.slice(before);
-  assert.strictEqual(probed.length, 5);
+  assert.strictEqual(probed.length, 2);
   assert.ok(probed.some(u => u.indexOf('modu.go.kr') >= 0) && probed.some(u => u.indexOf('loud.kr') >= 0));
   assert.ok(/모두의공모 후기 게시판 → HTTP/.test(rep));
+});
+check('진단 덤프: 링크 모양 · 스크립트/데이터 주소 흔적 뽑기', () => {
+  const a = ctx.probeAnchors_('<ul><li><a href="/front/epilogue/view.do?id=1"><span>첫 후기</span></a></li><li><a href="#"> </a></li></ul>');
+  assert.strictEqual(a.length, 1);
+  assert.ok(/view\.do\?id=1 \| 첫 후기/.test(a[0]));
+  const e = ctx.probeEndpoints_('<script src="/js/app.js"></script><script>fetch("/api/contest/list?page=1")</script>');
+  assert.ok(/\/js\/app\.js/.test(e[0]));
+  assert.ok(/\/api\/contest\/list\?page=1/.test(e[1]));
+});
+
+/* ---------- 메뉴 정리 · 지금 보는 탭 정렬 ---------- */
+check('메뉴: 최상위는 수집·정렬·앱 반영만, 나머지는 설정·도구로 묶음 · 업그레이드·첫 수집 없음', () => {
+  ctx.onOpen();
+  const menu = env.ui.menus[env.ui.menus.length - 1];
+  const top = menu.items.map(i => i[0]);
+  assert.deepStrictEqual(top, ['지금 수집', '빠른 수집만', '앱으로 체크 → 앱 전송 탭 반영']);
+  assert.deepStrictEqual(menu.subs.map(s => s.title), ['지금 보는 탭 정렬', '설정·도구']);
+  const all = menu.items.concat(...menu.subs.map(s => s.items));
+  assert.ok(!all.some(i => /업그레이드/.test(i[0])));
+  // 모든 메뉴 항목의 함수가 실제로 있어야 함
+  all.forEach(([label, fn]) => assert.strictEqual(typeof ctx[fn], 'function', `${label} → ${fn}`));
+});
+const listTab = () => ss.raw('추천 공모전');
+const tm_ = v => (v instanceof Date ? v.getTime() : (v ? Date.parse(String(v).slice(0, 10)) : Infinity));
+const sortRows_ = () => listTab().rowsAsObjects().filter(r => r['올콘ID'] !== undefined && r['올콘ID'] !== '');
+check('정렬: 마감 빠른 순 — 날짜 오름차순 · 행 내용 그대로 함께 이동 · 임시 열 제거', () => {
+  const before = sortRows_();
+  assert.ok(before.length >= 3, '추천 탭에 정렬해 볼 행이 있어야 함');
+  const titleOf = new Map(before.map(r => [String(r['올콘ID']), r['제목']]));
+  const cols = listTab().maxCols;
+  ss.active = ss.getSheetByName('추천 공모전');
+  ctx.sortByDeadlineNow();
+  const after = sortRows_();
+  assert.strictEqual(after.length, before.length);
+  const times = after.map(r => tm_(r['접수마감']));
+  for (let i = 1; i < times.length; i++) assert.ok(times[i - 1] <= times[i], `마감 순서 어긋남 ${i}`);
+  after.forEach(r => assert.strictEqual(r['제목'], titleOf.get(String(r['올콘ID']))));
+  assert.strictEqual(listTab().maxCols, cols, '정렬용 임시 열이 남음');
+  assert.ok(/정렬/.test(ss.toasts.slice(-1)[0]));
+});
+check('정렬: 주최등급 S→A→B→C(없음 맨 뒤), 같은 등급 안에서는 마감 빠른 순', () => {
+  ss.active = ss.getSheetByName('추천 공모전');
+  ctx.sortByGradeNow();
+  const rows = sortRows_();
+  const rank = g => (['S', 'A', 'B', 'C'].indexOf(String(g).trim()) + 1) || 9;
+  for (let i = 1; i < rows.length; i++) {
+    const a = rows[i - 1], b = rows[i];
+    assert.ok(rank(a['주최등급']) <= rank(b['주최등급']), `등급 순서 ${a['주최등급']}→${b['주최등급']}`);
+    if (rank(a['주최등급']) === rank(b['주최등급'])) {
+      const ta = tm_(a['접수마감']);
+      const tb = tm_(b['접수마감']);
+      assert.ok(ta <= tb, '같은 등급 안에서 마감 순서 어긋남');
+    }
+  }
+});
+check('정렬: 추천점수 높은 순 · 체크박스 검증은 데이터 행에만 남음', () => {
+  ss.active = ss.getSheetByName('추천 공모전');
+  const countValidations = () => [...listTab().validation.keys()].filter(k => k.endsWith(',21')).length;
+  const checksBefore = countValidations();
+  ctx.sortByScoreNow();
+  const rows = sortRows_();
+  for (let i = 1; i < rows.length; i++) assert.ok(Number(rows[i - 1]['추천점수']) >= Number(rows[i]['추천점수']));
+  assert.strictEqual(countValidations(), checksBefore, '정렬 뒤 체크박스 검증 개수가 달라짐');
+  assert.ok(!listTab().validation.has(`${listTab().getLastRow() + 1},21`));
+});
+check('정렬: 다른 탭에서는 안내만 하고 아무것도 바꾸지 않음', () => {
+  ss.active = ss.getSheetByName('설정');
+  const snapshot = JSON.stringify([...ss.raw('설정').cells]);
+  const alerts = env.ui.alerts.length;
+  ctx.sortByDeadlineNow();
+  assert.strictEqual(env.ui.alerts.length, alerts + 1);
+  assert.strictEqual(JSON.stringify([...ss.raw('설정').cells]), snapshot);
+});
+check('정렬 키: 마감일 없음은 맨 뒤 · 날짜 객체도 처리', () => {
+  const k = (m, e, g, s) => ctx.sortKeyFor_(m, e, g, s);
+  assert.ok(k('deadline', '2026-12-10') < k('deadline', '2026-12-11'));
+  assert.ok(k('deadline', new Date('2026-12-10T00:00:00+09:00')) < k('deadline', ''));
+  assert.ok(k('grade', '2026-12-20', 'S') < k('grade', '2026-12-01', 'A'));
+  assert.ok(k('grade', '2026-12-20', 'C') < k('grade', '2026-12-01', '검토'));
+  assert.ok(k('score', '2026-12-20', 'B', 90) < k('score', '2026-12-01', 'B', 80));
 });
 
 check('cleanBenefit_', () => {

@@ -122,31 +122,114 @@ const MASTER_KEYS = {
  * 메뉴
  * ======================================================= */
 
+// 12-08 메뉴 정리: 자주 쓰는 것만 맨 위, 나머지는 '설정·도구'로 묶음
+//   ('업그레이드·첫 수집'은 '지금 수집'과 같은 동작이라 뺌)
 function onOpen() {
-  SpreadsheetApp.getUi()
-    .createMenu('공모전 레이더')
-    .addItem('업그레이드·첫 수집', 'upgradeContestRadarV3')
+  const ui = SpreadsheetApp.getUi();
+  ui.createMenu('공모전 레이더')
     .addItem('지금 수집', 'runContestRadarV3')
     .addItem('빠른 수집만', 'runQuickCollection')
     .addSeparator()
+    .addSubMenu(ui.createMenu('지금 보는 탭 정렬')
+      .addItem('마감 빠른 순 (D-Day)', 'sortByDeadlineNow')
+      .addItem('주최등급 높은 순 (S→C, 같으면 마감순)', 'sortByGradeNow')
+      .addItem('추천점수 높은 순', 'sortByScoreNow'))
     .addItem('앱으로 체크 → 앱 전송 탭 반영', 'syncAppChecksNow')
-    .addItem('앱 연동: 토큰 보기·만들기', 'showAppToken')
-    .addItem('앱 연동: 토큰 새로 만들기', 'resetAppToken')
-    .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples')
-    .addItem('진단: 새 소스 접근 확인', 'probeSources')
-    .addItem('탭 정리 (한 번만 · 붙여 넣은 뒤)', 'retireLegacyTabs')
     .addSeparator()
-    .addItem('기술 열 모두 접기', 'collapseTechnicalColumns')
-    .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
-    .addSeparator()
-    .addItem('매일 자동 실행 설정', 'installDailyTrigger')
-    .addItem('자동 실행 해제', 'removeContestRadarTriggers')
-    .addItem('테스트 이메일', 'sendTestEmail')
+    .addSubMenu(ui.createMenu('설정·도구')
+      .addItem('앱 연동: 토큰 보기·만들기', 'showAppToken')
+      .addItem('앱 연동: 토큰 새로 만들기', 'resetAppToken')
+      .addSeparator()
+      .addItem('매일 자동 실행 설정', 'installDailyTrigger')
+      .addItem('자동 실행 해제', 'removeContestRadarTriggers')
+      .addItem('테스트 이메일', 'sendTestEmail')
+      .addSeparator()
+      .addItem('기술 열 모두 접기', 'collapseTechnicalColumns')
+      .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
+      .addSeparator()
+      .addItem('탭 정리 (한 번만 · 붙여 넣은 뒤)', 'retireLegacyTabs')
+      .addItem('진단: 새 소스 접근 확인', 'probeSources')
+      .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples'))
     .addToUi();
 }
 
-function upgradeContestRadarV3() {
-  runContestRadarV3();
+/* =========================================================
+ * 지금 보는 탭 정렬 (추천 공모전 · 검토 필요 · 전체 수집)
+ *  - 행 서식(색 · 체크박스 · 링크)이 같이 움직이도록 시트 정렬 기능을 씀
+ *  - 정렬 기준 값은 임시 열에 계산해 두었다가 정렬 뒤 바로 지움
+ *  - 다음 수집 때는 기본 순서(추천순)로 다시 써짐
+ *  - D-Day 열은 'D-5' 같은 글자라 그대로는 정렬이 틀어져서, 접수마감 날짜로 정렬함
+ * ======================================================= */
+
+const GRADE_RANK_ = { S: 0, A: 1, B: 2, C: 3 };
+
+function sortByDeadlineNow() { sortActiveList_('deadline'); }
+function sortByGradeNow() { sortActiveList_('grade'); }
+function sortByScoreNow() { sortActiveList_('score'); }
+
+function sortKeyFor_(mode, endValue, gradeValue, scoreValue) {
+  let days = 99999; // 마감일 없음 → 맨 뒤
+  const time = endValue instanceof Date
+    ? endValue.getTime()
+    : Date.parse(String(endValue || '').trim().slice(0, 10));
+  if (isFinite(time)) days = Math.floor(time / 86400000);
+  if (mode === 'deadline') return days;
+  if (mode === 'grade') {
+    const rank = GRADE_RANK_[String(gradeValue || '').trim().toUpperCase()];
+    return (rank === undefined ? 4 : rank) * 1000000 + days;
+  }
+  const score = Number(scoreValue) || 0;
+  return (10000000 - Math.round(score * 100)) * 1000000 + days;
+}
+
+function sortActiveList_(mode) {
+  const ss = ss_();
+  const sheet = ss.getActiveSheet();
+  const names = [RADAR3.SHEETS.RECOMMENDED, RADAR3.SHEETS.REVIEW, RADAR3.SHEETS.MASTER];
+  if (!sheet || names.indexOf(sheet.getName()) < 0) {
+    SpreadsheetApp.getUi().alert(
+      '정렬은 "추천 공모전" · "검토 필요" · "전체 수집" 탭에서 실행해 주세요.'
+    );
+    return;
+  }
+
+  const lastRow = sheet.getLastRow();
+  if (lastRow < 3) {
+    ss.toast('정렬할 행이 없습니다.', '공모전 레이더', 5);
+    return;
+  }
+
+  const rowCount = lastRow - 1;
+  const maxColumns = sheet.getMaxColumns();
+  const headers = sheet.getRange(1, 1, 1, maxColumns).getValues()[0].map(v => String(v).trim());
+  const endCol = headers.indexOf('접수마감') + 1;
+  const gradeCol = headers.indexOf('주최등급') + 1;
+  const scoreCol = headers.indexOf('추천점수') + 1;
+  if (!endCol || (mode === 'grade' && !gradeCol) || (mode === 'score' && !scoreCol)) {
+    SpreadsheetApp.getUi().alert('이 탭에서 정렬에 쓸 열(접수마감·주최등급·추천점수)을 찾지 못했습니다.');
+    return;
+  }
+
+  const pick = col => col
+    ? sheet.getRange(2, col, rowCount, 1).getValues().map(line => line[0])
+    : [];
+  const ends = pick(endCol);
+  const grades = pick(gradeCol);
+  const scores = pick(scoreCol);
+  const keys = ends.map((end, i) => [sortKeyFor_(mode, end, grades[i], scores[i])]);
+
+  const helperCol = maxColumns + 1;
+  sheet.insertColumnAfter(maxColumns);
+  try {
+    sheet.getRange(2, helperCol, rowCount, 1).setValues(keys);
+    sheet.getRange(2, 1, rowCount, helperCol)
+      .sort({ column: helperCol, ascending: true });
+  } finally {
+    sheet.deleteColumn(helperCol);
+  }
+
+  const label = { deadline: '마감 빠른 순', grade: '주최등급 높은 순', score: '추천점수 높은 순' }[mode];
+  ss.toast(`"${sheet.getName()}" 탭을 ${label}으로 정렬했습니다. 다음 수집 때 기본 순서로 돌아갑니다.`, '공모전 레이더', 6);
 }
 
 function runQuickCollection() {
@@ -3569,13 +3652,37 @@ function safeEqual_(a, b) {
  *  - Apps Script는 구글 서버(해외 IP)에서 나가므로, 여기서 막히면 이 레이더로는 못 가져옴
  * ======================================================= */
 
+// 1차 진단(12-08)으로 확인한 것: 모두의공모 후기 게시판은 HTTP 200 · 서버 렌더링(링크 72) · robots.txt가 /front/epilogue 를 막지 않음,
+// 라우드소싱 목록은 HTML이 7.6천 자뿐이라 자바스크립트로 그리는 화면(링크 0).
+// 2차 진단은 목록 구조(링크 모양 · 데이터 주소 흔적)만 덤프함. dump: 'anchors' | 'endpoints'
 const PROBE_TARGETS = [
-  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527' },
-  { name: '모두의공모 robots.txt', url: 'https://modu.go.kr/robots.txt', robots: true },
-  { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/' },
-  { name: '라우드소싱 robots.txt', url: 'https://www.loud.kr/robots.txt', robots: true },
-  { name: '올콘 robots.txt (기준)', url: 'https://www.all-con.co.kr/robots.txt', robots: true }
+  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527', dump: 'anchors' },
+  { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/', dump: 'endpoints' }
 ];
+
+// 링크를 앞에서부터 모양만 뽑음(글자 40자 · 주소 90자까지). 어떤 링크가 게시물 링크인지 사람이 보고 고르는 용도
+function probeAnchors_(body) {
+  const out = [];
+  const re = /<a\s[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
+  let match;
+  while ((match = re.exec(body)) && out.length < 40) {
+    const text = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+    if (!text) continue;
+    out.push(`    · ${match[1].slice(0, 90)} | ${text}`);
+  }
+  return out;
+}
+
+// 화면을 그리는 스크립트 주소와 데이터 요청으로 보이는 문자열을 모음
+function probeEndpoints_(body) {
+  const scripts = (body.match(/<script[^>]+src\s*=\s*["'][^"']+["']/gi) || [])
+    .map(tag => tag.replace(/^[\s\S]*src\s*=\s*["']/i, '').replace(/["']$/, '').slice(0, 100))
+    .slice(0, 12);
+  const urls = (body.match(/["'`](\/[A-Za-z0-9_\-./]*(?:api|ajax|json|list|contest)[A-Za-z0-9_\-./?=&]*)["'`]/gi) || [])
+    .map(s => s.slice(1, -1).slice(0, 100));
+  const unique = urls.filter((u, i) => urls.indexOf(u) === i).slice(0, 15);
+  return ['    스크립트: ' + (scripts.join(' , ') || '없음'), '    데이터 주소 흔적: ' + (unique.join(' , ') || '없음')];
+}
 
 function probeSources() {
   const lines = [];
@@ -3605,6 +3712,8 @@ function probeSources() {
         const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
         line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
         line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
+        if (target.dump === 'anchors') line += '\n' + probeAnchors_(body).join('\n');
+        if (target.dump === 'endpoints') line += '\n' + probeEndpoints_(body).join('\n');
       }
       lines.push(line);
     } catch (error) {
