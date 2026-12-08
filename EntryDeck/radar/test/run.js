@@ -623,6 +623,13 @@ check('진단 덤프: 링크 모양 · 스크립트/데이터 주소 흔적 뽑�
   const a = ctx.probeAnchors_('<ul><li><a href="/front/epilogue/view.do?id=1"><span>첫 후기</span></a></li><li><a href="#"> </a></li></ul>');
   assert.strictEqual(a.length, 1);
   assert.ok(/view\.do\?id=1 \| 첫 후기/.test(a[0]));
+  // 메뉴 링크를 건너뛰고 본문 링크만 · 스크립트가 부르는 주소 뽑기
+  const nav = '<a href="/m1">메뉴1</a><a href="/m2">메뉴2</a><a href="/front/epilogue/view.do?seq=7">후기 7</a>';
+  assert.strictEqual(JSON.stringify(ctx.probeAnchors_(nav, 2, 5).map(l => l.split('|')[1].trim())), JSON.stringify(['후기 7']));
+  const ajax = ctx.probeAjax_('<script>$.ajax({url: "/front/epilogue/epilogueNewListAjax.do?menu_id=527", type:"post"}); var x="/a/b.do";</script><script src="/x.js"></script>');
+  assert.ok(ajax.indexOf('/front/epilogue/epilogueNewListAjax.do?menu_id=527') >= 0, JSON.stringify(ajax));
+  assert.ok(ajax.indexOf('/a/b.do') >= 0);
+  assert.strictEqual(ajax.length, new Set(ajax).size);
   const e = ctx.probeEndpoints_('<script src="/js/app.js"></script><script>fetch("/api/contest/list?page=1")</script>');
   assert.ok(/\/js\/app\.js/.test(e[0]));
   assert.ok(/\/api\/contest\/list\?page=1/.test(e[1]));

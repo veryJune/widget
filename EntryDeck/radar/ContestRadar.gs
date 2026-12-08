@@ -3656,31 +3656,49 @@ function safeEqual_(a, b) {
 // 라우드소싱 목록은 HTML이 7.6천 자뿐이라 자바스크립트로 그리는 화면(링크 0).
 // 2차 진단은 목록 구조(링크 모양 · 데이터 주소 흔적)만 덤프함. dump: 'anchors' | 'endpoints'
 const PROBE_TARGETS = [
-  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527', dump: 'anchors' },
+  { name: '모두의공모 후기 게시판', url: 'https://modu.go.kr/front/epilogue/epilogueNewListPage.do?pagetype=bbs&menu_id=527', dump: 'both' },
   { name: '라우드소싱 공모전 목록', url: 'https://www.loud.kr/contest/', dump: 'endpoints' }
 ];
 
-// 링크를 앞에서부터 모양만 뽑음(글자 40자 · 주소 90자까지). 어떤 링크가 게시물 링크인지 사람이 보고 고르는 용도
-function probeAnchors_(body) {
+// 링크 모양만 뽑음(글자 36자 · 주소 80자까지). skip: 앞쪽 몇 개를 건너뜀(상단 메뉴가 앞을 차지함), max: 최대 개수
+function probeAnchors_(body, skip, max) {
   const out = [];
   const re = /<a\s[^>]*?href\s*=\s*["']([^"']+)["'][^>]*>([\s\S]*?)<\/a>/gi;
   let match;
-  while ((match = re.exec(body)) && out.length < 40) {
-    const text = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 40);
+  let seen = 0;
+  while ((match = re.exec(body)) && out.length < (max || 40)) {
+    const text = match[2].replace(/<[^>]+>/g, ' ').replace(/\s+/g, ' ').trim().slice(0, 36);
     if (!text) continue;
-    out.push(`    · ${match[1].slice(0, 90)} | ${text}`);
+    if (seen++ < (skip || 0)) continue;
+    out.push(`    · ${match[1].slice(0, 80)} | ${text}`);
   }
   return out;
+}
+
+// 페이지 안 스크립트가 부르는 데이터 주소(ajax · fetch · .do)로 보이는 문자열. 목록을 스크립트로 그리는 화면인지 판단하는 근거
+function probeAjax_(body) {
+  const code = (body.match(/<script(?![^>]*\ssrc=)[^>]*>[\s\S]*?<\/script>/gi) || []).join('\n');
+  const found = [];
+  [
+    /\burl\s*:\s*["'`]([^"'`\s]{3,})["'`]/g,
+    /\$\.(?:ajax|post|get|getJSON)\(\s*["'`]([^"'`\s]{3,})["'`]/g,
+    /\bfetch\(\s*["'`]([^"'`\s]{3,})["'`]/g,
+    /["'`]((?:\/[\w\-.]+)+\.do(?:\?[^"'`\s]*)?)["'`]/g
+  ].forEach(re => {
+    let m;
+    while ((m = re.exec(code))) found.push(m[1].slice(0, 100));
+  });
+  return found.filter((u, i) => found.indexOf(u) === i).slice(0, 12);
 }
 
 // 화면을 그리는 스크립트 주소와 데이터 요청으로 보이는 문자열을 모음
 function probeEndpoints_(body) {
   const scripts = (body.match(/<script[^>]+src\s*=\s*["'][^"']+["']/gi) || [])
     .map(tag => tag.replace(/^[\s\S]*src\s*=\s*["']/i, '').replace(/["']$/, '').slice(0, 100))
-    .slice(0, 12);
+    .slice(0, 8);
   const urls = (body.match(/["'`](\/[A-Za-z0-9_\-./]*(?:api|ajax|json|list|contest)[A-Za-z0-9_\-./?=&]*)["'`]/gi) || [])
     .map(s => s.slice(1, -1).slice(0, 100));
-  const unique = urls.filter((u, i) => urls.indexOf(u) === i).slice(0, 15);
+  const unique = urls.concat(probeAjax_(body)).filter((u, i, all) => all.indexOf(u) === i).slice(0, 15);
   return ['    스크립트: ' + (scripts.join(' , ') || '없음'), '    데이터 주소 흔적: ' + (unique.join(' , ') || '없음')];
 }
 
@@ -3712,7 +3730,11 @@ function probeSources() {
         const hint = code === 403 || /access denied|forbidden|차단/i.test(body.slice(0, 2000)) ? ' · 차단 의심' : '';
         line += ` · 표 행 ${rows} · 링크 ${links} · 스크립트 호출 흔적 ${ajax ? '있음' : '없음'}${hint}`;
         line += '\n    앞부분: ' + body.replace(/\s+/g, ' ').slice(0, 160);
-        if (target.dump === 'anchors') line += '\n' + probeAnchors_(body).join('\n');
+        if (target.dump === 'both') {
+          line += '\n    스크립트가 부르는 주소: ' + (probeAjax_(body).join(' , ') || '없음');
+          // 앞 40개 안팎은 상단 메뉴라 건너뛰고, 그 뒤 링크(게시물 링크가 있다면 여기)만 봄
+          line += '\n    본문 쪽 링크(메뉴 건너뜀):\n' + (probeAnchors_(body, 40, 16).join('\n') || '    없음');
+        }
         if (target.dump === 'endpoints') line += '\n' + probeEndpoints_(body).join('\n');
       }
       lines.push(line);
@@ -3724,7 +3746,14 @@ function probeSources() {
   const report = lines.join('\n');
   console.log(report);
   try {
-    SpreadsheetApp.getUi().alert('새 소스 접근 확인', report.slice(0, 1800) + '\n\n(전체 내용은 실행 로그에서 볼 수 있습니다)', SpreadsheetApp.getUi().ButtonSet.OK);
+    // 소스마다 창을 따로 띄워 한 창에서 잘리지 않게 함 (전체는 실행 로그에도 남음)
+    lines.forEach((text, index) => {
+      SpreadsheetApp.getUi().alert(
+        `새 소스 접근 확인 ${index + 1}/${lines.length}`,
+        text.slice(0, 2400),
+        SpreadsheetApp.getUi().ButtonSet.OK
+      );
+    });
   } catch (error) {
     // 편집기에서 실행하면 UI가 없을 수 있음 — 로그만
   }
