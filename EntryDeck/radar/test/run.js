@@ -291,6 +291,8 @@ check('변경 감지: 옛 형식 값 때문에 생긴 기록 없음', () => {
 
 /* ---------- 체크 → 앱 전송 ---------- */
 function rowOf(tab, id) { return listRows(tab).find(r => String(r['올콘ID']) === id); }
+// 목록 탭은 추천 · 검토만 남음(12-08). 공모전이 어느 탭에 있든 찾음
+const tabOf = id => tabsWith(id)[0];
 function tabsWith(id) {
   return ss.sheets.filter(s => s.get(1, 21) === '앱으로' && rowOf(s.name, id)).map(s => s.name);
 }
@@ -310,9 +312,8 @@ check('onEdit: 추천 탭 체크 → 앱 전송 대기 + 다른 탭 체크 맞�
   const range = tick('추천 공모전', '545061', true);
   ctx.onEdit({ range, source: ss });
   assert.strictEqual(qOf('545061')['상태'], '대기');
-  const other = rowOf('사진·영상', '545061') || rowOf('아이디어·마케팅', '545061');
-  assert.ok(other, '다른 탭에도 있어야 함');
-  assert.strictEqual(other['앱으로'], true);
+  // 정리 전 예전 탭이 남아 있으면 거기에도 체크가 맞춰짐 (아래 '탭 정리' 테스트에서 확인)
+  assert.strictEqual(rowOf('추천 공모전', '545061')['앱으로'], true);
 });
 check('onEdit: 수집 중(잠금 못 얻음) → 기록만 남김', () => {
   const tab = tabsWith('600001')[0];
@@ -338,7 +339,7 @@ check('status', () => {
   assert.strictEqual(res.pending, 1);
 });
 check('아이패드처럼 onEdit 없이 체크만 → pending 때 거둠', () => {
-  tick('사진·영상', '600002', true); // onEdit 호출 안 함
+  tick(tabOf('600002'), '600002', true); // onEdit 호출 안 함
   const res = get({ action: 'pending' });
   assert.ok(res.ok && res.harvested);
   const ids = res.items.map(i => i.id).sort();
@@ -372,7 +373,7 @@ check('앱 전송 탭에서 상태를 손으로 대기로 → 목록 체크 켜�
   const r = qOf('600002').__row;
   q.set(r, 3, '대기');
   ctx.onEdit({ range: ss.getSheetByName('앱 전송').getRange(r, 3), source: ss });
-  assert.strictEqual(rowOf('사진·영상', '600002')['앱으로'], true);
+  assert.strictEqual(rowOf(tabOf('600002'), '600002')['앱으로'], true);
 });
 check('search: 숏폼 · B등급 이상 · 앱에 없는 것', () => {
   const res = get({ action: 'search', q: '숏폼', minGrade: 'B', notInApp: '1' });
@@ -393,10 +394,10 @@ check('item', () => {
   const m = ss.raw('전체 수집');
   const r = masterById('600004').__row;
   m.set(r, 26, '전체 수집에서 고침');
-  const rec = rowOf('사진·영상', '600004');
-  ss.raw('사진·영상').set(rec.__row, 19, '목록에서 고침');
-  const r2 = rowOf('사진·영상', '600010');
-  ss.raw('사진·영상').set(r2.__row, 19, '해운대 메모');
+  const rec = rowOf(tabOf('600004'), '600004');
+  ss.raw(tabOf('600004')).set(rec.__row, 19, '목록에서 고침');
+  const r2 = rowOf(tabOf('600010'), '600010');
+  ss.raw(tabOf('600010')).set(r2.__row, 19, '해운대 메모');
 })();
 const fetchCountBefore = env.fetchLog.length;
 const changesBefore2 = ss.raw('변경 감지') ? ss.raw('변경 감지').rowsAsObjects().length : 0;
@@ -427,7 +428,7 @@ check('2회차: 체크 · 연두색 다시 그림', () => {
 check('2회차: 메모 — 전체 수집 수정이 우선, 목록 탭 수정도 반영', () => {
   assert.strictEqual(masterById('600004')['메모'], '전체 수집에서 고침');
   assert.strictEqual(masterById('600010')['메모'], '해운대 메모');
-  assert.strictEqual(rowOf('사진·영상', '600004')['메모'], '전체 수집에서 고침');
+  assert.strictEqual(rowOf(tabOf('600004'), '600004')['메모'], '전체 수집에서 고침');
 });
 check('2회차: 변경 감지 잡음 없음', () => {
   const changes = ss.raw('변경 감지').rowsAsObjects().slice(changesBefore2);
@@ -442,8 +443,53 @@ check('3회차: 최근 확인(긴급 제외) 항목은 상세 재요청 없음',
   assert.ok(!detailIds.includes('545061'), detailIds.join(','));
   assert.ok(!detailIds.includes('600004'), detailIds.join(','));
 });
-check('3회차: 오늘마감 탭', () => {
-  assert.ok(rowOf('오늘 마감', '600014'));
+check('3회차: 오늘마감은 전체 수집에 있고, 정리한 탭은 다시 만들어지지 않음', () => {
+  assert.strictEqual(masterById('600014')['분류결과'], '오늘마감');
+  ['긴급 D1-5', '오늘 마감', '사진·영상', '아이디어·마케팅', '디자인·웹툰', '문학·학술', '내 관심', 'URL 직접검증'].forEach(n => assert.ok(!ss.raw(n), `${n} 탭이 다시 생김`));
+  assert.ok(ss.raw('추천 공모전') && ss.raw('검토 필요'));
+});
+
+/* ---------- 탭 정리: 예전 탭의 체크 · 메모를 거둔 뒤에만 지움 ---------- */
+const REC_HEADERS = () => Array.from({ length: 21 }, (_, i) => ss.raw('추천 공모전').get(1, i + 1));
+function makeLegacyTab(name) {
+  const s = ss.insertSheet(name);
+  REC_HEADERS().forEach((h, i) => s.getRange(1, i + 1).setValue(h));
+  return ss.raw(name);
+}
+check('탭 정리: 거두지 못한 메모 · 체크가 있으면 아무것도 지우지 않음 (verifyLegacyHarvested_)', () => {
+  const legacy = makeLegacyTab('사진·영상');
+  const row = 2;
+  legacy.set(row, legacy.col('올콘ID'), '900901');
+  legacy.set(row, legacy.col('메모'), '예전 탭에만 적은 메모');
+  legacy.set(row, legacy.col('앱으로'), true);
+  const problems = ctx.verifyLegacyHarvested_(ss, ['사진·영상']);
+  assert.ok(problems.some(p => /체크/.test(p)), JSON.stringify(problems));
+  ss.deleteSheet(ss.getSheetByName('사진·영상'));
+});
+check('탭 정리: 정리 후 예전 탭은 지워지고 상태 탭은 숨김, 앱 전송 · 전체 수집은 그대로', () => {
+  const legacy = makeLegacyTab('사진·영상');
+  makeLegacyTab('오늘 마감');
+  // 예전 탭에만 적은 메모 · 체크가 정리 과정에서 전체 수집 · 앱 전송으로 옮겨져야 함
+  legacy.set(2, legacy.col('올콘ID'), '600012');
+  legacy.set(2, legacy.col('제목'), '구민 사진 공모전');
+  legacy.set(2, legacy.col('메모'), '정리 전에 적은 메모');
+  legacy.set(2, legacy.col('앱으로'), true);
+  ss.insertSheet('내 관심');
+  ss.insertSheet('URL 직접검증');
+  const queueBefore = ss.raw('앱 전송').rowsAsObjects().length;
+  ctx.retireLegacyTabs();
+  ['사진·영상', '오늘 마감', '내 관심', 'URL 직접검증'].forEach(n => assert.ok(!ss.raw(n), `${n} 가 남아 있음`));
+  ['수집 상태', '변경 감지', '실행 로그'].forEach(n => assert.strictEqual(ss.raw(n).isSheetHidden(), true, n));
+  assert.ok(ss.raw('추천 공모전') && ss.raw('검토 필요') && ss.raw('전체 수집') && ss.raw('앱 전송') && ss.raw('설정') && ss.raw('대시보드'));
+  assert.ok(ss.raw('앱 전송').rowsAsObjects().length >= queueBefore);
+  assert.strictEqual(qOf('600012')['상태'], '대기', '예전 탭에서 체크한 것이 앱 전송으로 옮겨져야 함');
+  assert.strictEqual(masterById('600012')['메모'], '정리 전에 적은 메모');
+  // 정리 뒤 일반 수집이 숨긴 탭을 포함해 정상 동작하고 탭을 다시 만들지 않음
+  ctx.runContestRadarV3();
+  ['사진·영상', '오늘 마감', '내 관심', 'URL 직접검증'].forEach(n => assert.ok(!ss.raw(n), `${n} 가 다시 생김`));
+  assert.ok(ss.raw('실행 로그').rowsAsObjects().pop()['결과']);
+  assert.ok(ss.raw('수집 상태').isSheetHidden());
+  assert.strictEqual(ctx.retireLegacyTabs(), undefined); // 두 번 실행해도 안전(이미 정리됨 안내만)
 });
 
 /* ---------- 순수 함수 ---------- */
@@ -552,13 +598,18 @@ check('앱 전송: 1,500자를 넘는 공고도 원문 전체를 보냄 (시트�
     DETAILS['545061'] = orig;
   }
 });
-check('pending: 한 번에 읽는 원문은 5건까지, 나머지는 요약으로', () => {
+check('원문 보충은 호출당 3건까지, pending은 캐시만 붙이고 새로 읽지 않음', () => {
   const items = Array.from({ length: 8 }, (_, i) => ({ id: String(910000 + i), officialUrl: '' }));
   env.cacheStore.clear();
-  const before = env.fetchLog.length;
+  let before = env.fetchLog.length;
   ctx.attachFullText_(items);
-  assert.strictEqual(env.fetchLog.length - before, 5);
-  assert.strictEqual(items.filter(i => i.fullText).length, 5);
+  assert.strictEqual(env.fetchLog.length - before, 3);
+  assert.strictEqual(items.filter(i => i.fullText).length, 3);
+  // pending: 캐시에 있는 것만 붙이고 상세를 새로 요청하지 않음 (가져오기가 느려지면 안 됨)
+  before = env.fetchLog.length;
+  const res = get({ action: 'pending' });
+  assert.ok(res.ok);
+  assert.strictEqual(env.fetchLog.slice(before).filter(u => u.indexOf('/view/contest/') >= 0).length, 0);
 });
 check('진단: 새 소스 접근 확인은 시트를 바꾸지 않고 한 주소당 1번만 요청', () => {
   const before = env.fetchLog.length;

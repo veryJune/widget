@@ -81,7 +81,7 @@ class FakeSheet {
   constructor(name, ss) {
     this.name = name; this.ss = ss;
     this.cells = new Map(); this.bg = new Map(); this.validation = new Map();
-    this.maxRows = 1000; this.maxCols = 26; this.hidden = new Set();
+    this.maxRows = 1000; this.maxCols = 26; this.hidden = new Set(); this.sheetHidden = false;
     this.proxy = chainable(this);
     this.__self = this.proxy;
   }
@@ -108,6 +108,8 @@ class FakeSheet {
   }
   clear() { this.cells.clear(); this.bg.clear(); this.validation.clear(); }
   appendRow(values) { const r = this.getLastRow() + 1; values.forEach((v, i) => this.set(r, i + 1, v)); }
+  isSheetHidden() { return Boolean(this.sheetHidden); }
+  hideSheet() { this.sheetHidden = true; return this.proxy; }
   hideColumns(c) { this.hidden.add(c); }
   showColumns(c, n) { for (let i = 0; i < (n || 1); i++) this.hidden.delete(c + i); }
   getColumnGroup() { throw new Error('no group'); }
@@ -133,6 +135,7 @@ class FakeSpreadsheet {
   constructor() { this.sheets = []; this.toasts = []; this.active = null; }
   getSheetByName(name) { const s = this.sheets.find(x => x.name === name); return s ? s.proxy : null; }
   raw(name) { return this.sheets.find(x => x.name === name); }
+  deleteSheet(sheet) { const i = this.sheets.findIndex(x => x.proxy === sheet || x === sheet); if (i >= 0) this.sheets.splice(i, 1); }
   insertSheet(name) { const s = new FakeSheet(name, this); this.sheets.push(s); return s.proxy; }
   getSheets() { return this.sheets.map(s => s.proxy); }
   setSpreadsheetTimeZone() {}

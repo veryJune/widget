@@ -129,14 +129,12 @@ function onOpen() {
     .addItem('지금 수집', 'runContestRadarV3')
     .addItem('빠른 수집만', 'runQuickCollection')
     .addSeparator()
-    .addItem('선택 공모전 → 내 관심에 추가', 'addSelectedContestToWatchlist')
-    .addItem('URL 직접검증 실행', 'verifyManualUrls')
-    .addSeparator()
     .addItem('앱으로 체크 → 앱 전송 탭 반영', 'syncAppChecksNow')
     .addItem('앱 연동: 토큰 보기·만들기', 'showAppToken')
     .addItem('앱 연동: 토큰 새로 만들기', 'resetAppToken')
     .addItem('진단: 상세 페이지 샘플 저장', 'saveDetailSamples')
     .addItem('진단: 새 소스 접근 확인', 'probeSources')
+    .addItem('탭 정리 (한 번만 · 붙여 넣은 뒤)', 'retireLegacyTabs')
     .addSeparator()
     .addItem('기술 열 모두 접기', 'collapseTechnicalColumns')
     .addItem('기술 열 모두 펼치기', 'expandTechnicalColumns')
@@ -228,13 +226,8 @@ function runContestRadarV3(options) {
 
     const appState = readAppState_(ss);
     writeMaster_(masterItems, appState);
-    writeListSheet_(RADAR3.SHEETS.URGENT, collections.urgent, appState);
+    // 12-08 탭 정리: 긴급 · 오늘 마감 · 분야 탭은 더 쓰지 않음(추천 탭의 D-Day 정렬 · 색이 대신함)
     writeListSheet_(RADAR3.SHEETS.RECOMMENDED, collections.recommended, appState);
-    writeListSheet_(RADAR3.SHEETS.PHOTO_VIDEO, collections.byField['사진·영상'] || [], appState);
-    writeListSheet_(RADAR3.SHEETS.IDEA, collections.byField['아이디어·창업·마케팅·네이밍'] || [], appState);
-    writeListSheet_(RADAR3.SHEETS.DESIGN, collections.byField['디자인·그림·웹툰'] || [], appState);
-    writeListSheet_(RADAR3.SHEETS.LITERATURE, collections.byField['문학·학술'] || [], appState);
-    writeListSheet_(RADAR3.SHEETS.TODAY, collections.today, appState);
     writeListSheet_(RADAR3.SHEETS.REVIEW, collections.review, appState);
     appendChanges_(changes);
     writeHealth_(runtime, fetchResult, normalized.length, changes.length);
@@ -611,8 +604,8 @@ function fetchContestDetailWithRetry_(id, config, runtime) {
 
 const FULLTEXT_MAX = 8000;
 const FULLTEXT_CACHE_SECONDS = 6 * 60 * 60;
-const FULLTEXT_FETCHES_PER_CALL = 5;
-const FULLTEXT_BUDGET_MS = 14000;
+const FULLTEXT_FETCHES_PER_CALL = 3;
+const FULLTEXT_BUDGET_MS = 8000;
 
 function parseFullNotice_(html) {
   const compact = cleanText_(html).replace(/\s+/g, ' ').trim();
@@ -1406,68 +1399,6 @@ function makeDataHash_(item) {
 }
 
 /* =========================================================
- * 수동 URL 검증
- * ======================================================= */
-
-function verifyManualUrls() {
-  ensureV3Structure_();
-
-  const sheet = ss_().getSheetByName(RADAR3.SHEETS.MANUAL);
-  const lastRow = sheet.getLastRow();
-  if (lastRow < 2) {
-    SpreadsheetApp.getUi().alert('A열에 올콘 상세 URL을 입력해 주세요.');
-    return;
-  }
-
-  const config = readConfig_();
-  const urls = sheet.getRange(2, 1, lastRow - 1, 1)
-    .getDisplayValues()
-    .flat();
-
-  const master = readExistingMaster_();
-  const output = [];
-
-  urls.forEach(url => {
-    const id = extractContestIdFromUrl_(url);
-    if (!id) {
-      output.push(['URL 형식 오류', '', '', '', '', '', new Date()]);
-      return;
-    }
-
-    try {
-      const detail = fetchContestDetailWithRetry_(
-        id, config, { requestCount: 0 }
-      );
-      const exists = master.has(id);
-      const targetResult = evaluateTarget_(detail.detailTarget || '', config);
-
-      output.push([
-        exists ? '기존 수집됨' : '누락 가능',
-        id,
-        detail.detailTarget || '미확인',
-        targetResult.allowed ? '허용 대상' : '대상 확인 필요',
-        detail.benefit || '',
-        detail.aiInfo || '',
-        new Date()
-      ]);
-    } catch (error) {
-      output.push([
-        '상세 확인 실패', id, '', '', '', error.message || String(error), new Date()
-      ]);
-    }
-
-    safeSleep_(config.detailRequestDelayMs);
-  });
-
-  sheet.getRange(2, 2, output.length, 7).setValues(output);
-}
-
-function extractContestIdFromUrl_(url) {
-  const match = String(url || '').match(/\/view\/contest\/(\d+)/);
-  return match ? match[1] : '';
-}
-
-/* =========================================================
  * 건강도 및 과부하 제어
  * ======================================================= */
 
@@ -1757,24 +1688,17 @@ function ensureV3Structure_() {
   setupDashboard_(getOrCreateSheet_(RADAR3.SHEETS.DASHBOARD));
 
   [
-    [RADAR3.SHEETS.URGENT, '#B84A3A'],
     [RADAR3.SHEETS.RECOMMENDED, '#2F5D8A'],
-    [RADAR3.SHEETS.PHOTO_VIDEO, '#356B73'],
-    [RADAR3.SHEETS.IDEA, '#6C5B7B'],
-    [RADAR3.SHEETS.DESIGN, '#755A43'],
-    [RADAR3.SHEETS.LITERATURE, '#65734A'],
-    [RADAR3.SHEETS.TODAY, '#A43F3F'],
     [RADAR3.SHEETS.REVIEW, '#7A6B4E']
   ].forEach(([name, color]) => {
     setupListSheet_(getOrCreateSheet_(name), color);
   });
 
-  setupWatchlist_(getOrCreateSheet_(RADAR3.SHEETS.WATCHLIST));
+  // 아직 정리 전인 예전 목록 탭은 있는 그대로 둠(새로 만들지 않음). '탭 정리' 메뉴가 지움
   setupQueueSheet_(getOrCreateSheet_(RADAR3.SHEETS.QUEUE));
   setupMasterSheet_(getOrCreateSheet_(RADAR3.SHEETS.MASTER));
   setupHealthSheet_(getOrCreateSheet_(RADAR3.SHEETS.HEALTH));
   setupChangesSheet_(getOrCreateSheet_(RADAR3.SHEETS.CHANGES));
-  setupManualSheet_(getOrCreateSheet_(RADAR3.SHEETS.MANUAL));
   setupLogSheet_(getOrCreateSheet_(RADAR3.SHEETS.LOGS));
   orderSheets_();
 
@@ -1998,53 +1922,6 @@ function setupChangesSheet_(sheet) {
   sheet.getRange('A2:A3000').setNumberFormat('yyyy-mm-dd hh:mm:ss');
   sheet.setFrozenRows(1);
   sheet.setTabColor('#7D3C98');
-}
-
-function setupManualSheet_(sheet) {
-  ensureGridSize_(sheet, 500, 8);
-
-  sheet.getRange('A1:H1').setValues([[
-    '올콘 상세 URL 입력', '판정', '올콘ID', '응모대상',
-    '대상 적합성', '상금·혜택', 'AI 조건·오류', '확인시각'
-  ]])
-    .setBackground('#117864')
-    .setFontColor('#FFFFFF')
-    .setFontWeight('bold');
-
-  sheet.getRange('H2:H500').setNumberFormat('yyyy-mm-dd hh:mm:ss');
-  sheet.setFrozenRows(1);
-  sheet.setTabColor('#117864');
-}
-
-function setupWatchlist_(sheet) {
-  const headers = [
-    '상태', '관심도', '추가일', 'D-Day', '활동분야', '제목',
-    '주최', '주최등급', '접수마감', '원문', '아이디어·메모',
-    '다음 행동', '올콘ID'
-  ];
-
-  ensureGridSize_(sheet, 1000, headers.length);
-  sheet.getRange(1, 1, 1, headers.length)
-    .setValues([headers])
-    .setBackground('#476B5D')
-    .setFontColor('#FFFFFF')
-    .setFontWeight('bold');
-
-  sheet.getRange('A2:A1000').setDataValidation(
-    SpreadsheetApp.newDataValidation()
-      .requireValueInList(
-        ['검토', '참가 결정', '기획 중', '제작 중', '제출 완료', '보류'],
-        true
-      ).build()
-  );
-  sheet.getRange('B2:B1000').setDataValidation(
-    SpreadsheetApp.newDataValidation()
-      .requireValueInList(['상', '중', '하'], true)
-      .build()
-  );
-
-  sheet.setFrozenRows(1);
-  sheet.setTabColor('#476B5D');
 }
 
 function setupQueueSheet_(sheet) {
@@ -2372,30 +2249,25 @@ function migrateHostPatternsInSheet_(sheet) {
 function orderSheets_() {
   const order = [
     RADAR3.SHEETS.DASHBOARD,
-    RADAR3.SHEETS.URGENT,
     RADAR3.SHEETS.RECOMMENDED,
-    RADAR3.SHEETS.PHOTO_VIDEO,
-    RADAR3.SHEETS.IDEA,
-    RADAR3.SHEETS.DESIGN,
-    RADAR3.SHEETS.LITERATURE,
-    RADAR3.SHEETS.TODAY,
     RADAR3.SHEETS.REVIEW,
-    RADAR3.SHEETS.WATCHLIST,
+    RADAR3.SHEETS.MASTER,
     RADAR3.SHEETS.QUEUE,
+    RADAR3.SHEETS.SETTINGS,
     RADAR3.SHEETS.HEALTH,
     RADAR3.SHEETS.CHANGES,
-    RADAR3.SHEETS.MANUAL,
-    RADAR3.SHEETS.MASTER,
-    RADAR3.SHEETS.SETTINGS,
     RADAR3.SHEETS.LOGS
   ];
 
   const ss = ss_();
-  order.forEach((name, index) => {
+  let position = 0;
+  order.forEach(name => {
     const sheet = ss.getSheetByName(name);
-    if (!sheet) return;
+    // 숨긴 탭은 활성화할 수 없음 — 순서만 맨 뒤로 두고 건너뜀
+    if (!sheet || sheet.isSheetHidden()) return;
+    position++;
     ss.setActiveSheet(sheet);
-    ss.moveActiveSheet(index + 1);
+    ss.moveActiveSheet(position);
   });
   ss.setActiveSheet(ss.getSheetByName(RADAR3.SHEETS.DASHBOARD));
 }
@@ -2795,17 +2667,21 @@ function applyListFormatting_(sheet, items, appState) {
  *   2) 앱이 가져갈 때(pending) · 수집할 때 · 메뉴 '앱으로 체크 → 앱 전송 탭 반영'
  * ======================================================= */
 
+// 지금 쓰는 목록 탭 (12-08 탭 정리 이후)
 function listSheetNames_() {
+  return [RADAR3.SHEETS.RECOMMENDED, RADAR3.SHEETS.REVIEW];
+}
+
+// 정리 대상이었던 예전 목록 탭 — 남아 있는 동안은 체크 · 메모를 계속 거두기만 함(쓰지 않음)
+function legacyListSheetNames_() {
   return [
-    RADAR3.SHEETS.URGENT, RADAR3.SHEETS.RECOMMENDED,
-    RADAR3.SHEETS.PHOTO_VIDEO, RADAR3.SHEETS.IDEA,
-    RADAR3.SHEETS.DESIGN, RADAR3.SHEETS.LITERATURE,
-    RADAR3.SHEETS.TODAY, RADAR3.SHEETS.REVIEW
+    RADAR3.SHEETS.URGENT, RADAR3.SHEETS.PHOTO_VIDEO, RADAR3.SHEETS.IDEA,
+    RADAR3.SHEETS.DESIGN, RADAR3.SHEETS.LITERATURE, RADAR3.SHEETS.TODAY
   ];
 }
 
 function appLayouts_() {
-  return listSheetNames_().map(name => ({
+  return listSheetNames_().concat(legacyListSheetNames_()).map(name => ({
     name,
     id: LIST_COL.ID,
     app: LIST_COL.APP,
@@ -3428,7 +3304,8 @@ function apiPending_(params) {
     items.push(toApiItem_(source, record, memoEdits.get(record.id), full));
   });
   items.sort((a, b) => nullLast_(a.dday) - nullLast_(b.dday));
-  if (full) attachFullText_(items);
+  // 가져오기(pending)는 절대 느려지면 안 됨 → 캐시에 있는 원문만 붙임. 나머지는 앱이 가져온 뒤 item 으로 한 건씩 보충
+  if (full) attachFullText_(items, 0);
 
   return {
     ok: true,
@@ -3857,34 +3734,91 @@ function prepareRollbackToV30() {
  * 내 관심, 열 그룹, 트리거, 이메일, 로그
  * ======================================================= */
 
-function addSelectedContestToWatchlist() {
-  const ss = ss_();
-  const source = ss.getActiveSheet();
+/* =========================================================
+ * 탭 정리 (12-08) — 한 번만, 새 코드를 붙여 넣은 뒤 메뉴에서 실행
+ *  지움  : 긴급 D1-5 · 오늘 마감 · 사진·영상 · 아이디어·마케팅 · 디자인·웹툰 · 문학·학술
+ *          (전체 수집 · 앱 검색으로 모두 볼 수 있고, 긴급은 추천 탭의 D-Day 색 · 정렬이 대신함)
+ *  지움  : 내 관심 · URL 직접검증 (비어 있을 때만 — EntryDeck이 대체)
+ *  숨김  : 수집 상태 · 변경 감지 · 실행 로그 (합치지 않고 숨기기만 — 열 배치가 서로 달라 합치면 깨지기 쉬움)
+ *  안전  : 지우기 전에 빠른 수집을 한 번 돌려 예전 탭의 '앱으로' 체크 · 메모를 거두고,
+ *          남은 게 없는지 다시 확인한 뒤에만 지움. 하나라도 남아 있으면 아무것도 지우지 않음
+ * ======================================================= */
 
-  if (!listSheetNames_().includes(source.getName())) {
-    SpreadsheetApp.getUi().alert('공모전 목록 탭에서 행을 선택해 주세요.');
+function retireLegacyTabs() {
+  const ui = SpreadsheetApp.getUi();
+  const ss = ss_();
+  const legacy = legacyListSheetNames_().filter(name => ss.getSheetByName(name));
+  const emptyOnly = [RADAR3.SHEETS.WATCHLIST, RADAR3.SHEETS.MANUAL].filter(name => ss.getSheetByName(name));
+  const hideNames = [RADAR3.SHEETS.HEALTH, RADAR3.SHEETS.CHANGES, RADAR3.SHEETS.LOGS]
+    .filter(name => ss.getSheetByName(name) && !ss.getSheetByName(name).isSheetHidden());
+
+  if (!legacy.length && !emptyOnly.length && !hideNames.length) {
+    ui.alert('정리할 탭이 없습니다. 이미 정리되어 있습니다.');
     return;
   }
 
-  const row = source.getActiveRange().getRow();
-  if (row < 2) return;
-
-  const values = source.getRange(row, 1, 1, RADAR3.LIST_HEADERS.length)
-    .getValues()[0];
-
-  const id = String(values[LIST_COL.ID - 1] || '').trim();
-  if (!id) return;
-
-  const watch = ss.getSheetByName(RADAR3.SHEETS.WATCHLIST);
-  const targetRow = watch.getLastRow() + 1;
-
-  watch.getRange(targetRow, 1, 1, 13).setValues([[
-    '검토', '중', new Date(), values[0], values[2], values[3],
-    values[4], values[5], values[7], '', '', '', id
-  ]]);
-  watch.getRange(targetRow, 10).setFormula(
-    `=HYPERLINK("${escapeFormulaString_(RADAR3.VIEW_URL + id)}","열기")`
+  const ok = ui.alert(
+    '탭 정리',
+    `지울 탭: ${legacy.concat(emptyOnly).join(', ') || '없음'}\n숨길 탭: ${hideNames.join(', ') || '없음'}\n\n` +
+    '먼저 빠른 수집을 한 번 돌려 예전 탭의 체크 · 메모를 전체 수집으로 옮기고, 남은 게 없을 때만 지웁니다. 계속할까요?',
+    ui.ButtonSet.YES_NO
   );
+  if (ok !== ui.Button.YES) return;
+
+  // 1) 예전 탭의 체크 · 메모 거두기 (수집 시작 때 scanAppTabs_ → 메모 · 큐 반영 → 전체 수집 다시 씀)
+  runQuickCollection();
+
+  // 2) 정말 다 거뒀는지 확인
+  const problems = verifyLegacyHarvested_(ss, legacy);
+  if (problems.length) {
+    ui.alert('탭을 지우지 않았습니다', problems.join('\n') + '\n\n잠시 뒤 다시 실행해 주세요.', ui.ButtonSet.OK);
+    return;
+  }
+
+  // 3) 지우기 · 숨기기
+  const removed = [];
+  const kept = [];
+  legacy.forEach(name => {
+    ss.deleteSheet(ss.getSheetByName(name));
+    removed.push(name);
+  });
+  emptyOnly.forEach(name => {
+    const sheet = ss.getSheetByName(name);
+    if (sheet.getLastRow() >= 2 && sheet.getRange(2, 1, sheet.getLastRow() - 1, 1).getValues().some(row => String(row[0]).trim())) {
+      kept.push(name);
+    } else {
+      ss.deleteSheet(sheet);
+      removed.push(name);
+    }
+  });
+  hideNames.forEach(name => ss.getSheetByName(name).hideSheet());
+  ss.setActiveSheet(ss.getSheetByName(RADAR3.SHEETS.DASHBOARD));
+
+  ui.alert(
+    '탭 정리 완료',
+    `지움: ${removed.join(', ') || '없음'}\n숨김: ${hideNames.join(', ') || '없음'}` +
+    (kept.length ? `\n내용이 있어 남김: ${kept.join(', ')}` : '') +
+    '\n\n숨긴 탭은 시트 하단 ≡(모든 시트) 또는 보기 > 숨긴 시트에서 다시 열 수 있습니다.',
+    ui.ButtonSet.OK
+  );
+}
+
+// 예전 탭에 아직 거두지 못한 메모 · 체크가 남아 있는지
+function verifyLegacyHarvested_(ss, legacyNames) {
+  const problems = [];
+  const names = new Set(legacyNames);
+  const scan = scanAppTabs_(ss).filter(tab => names.has(tab.layout.name));
+  const existing = readExistingMaster_(ss);
+  const memoEdits = findListMemoEdits_(existing, scan);
+  if (memoEdits.size) problems.push(`옮기지 못한 메모 ${memoEdits.size}건`);
+
+  const queue = readQueue_(ss);
+  const missing = new Set();
+  scan.forEach(tab => tab.rows.forEach(row => {
+    if (row.check && !queue.byId.has(row.id)) missing.add(row.id);
+  }));
+  if (missing.size) problems.push(`앱 전송에 반영되지 않은 체크 ${missing.size}건`);
+  return problems;
 }
 
 function collapseTechnicalColumns() {

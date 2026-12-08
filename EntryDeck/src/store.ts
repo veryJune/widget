@@ -2,7 +2,9 @@
 import { create } from 'zustand';
 import type { Contest, ContestEvent, EventKind, Outcome, RadarItem, RadarStatus, Source, Stage } from './types';
 import { backend, type Session } from './lib/backend';
-import { planImport } from './lib/fromSheet';
+import { noticeOf, planImport } from './lib/fromSheet';
+import { deadlineFrom } from './lib/noticeDates';
+import { endOfDayKst } from './lib/dates';
 import { sheetApi, type SearchFilter } from './lib/sheetApi';
 import { OUTCOME_LABEL, STAGE_LABEL } from './lib/stages';
 import { uid } from './lib/util';
@@ -317,6 +319,7 @@ export const useStore = create<State>((set, get) => {
         const res = await sheetApi.pending();
         const plan = planImport(get().contests, res.items || []);
         await applyPlan(plan);
+        void enrichNotices(plan.created.map((c) => c.id));
         const msg = plan.created.length
           ? `시트에서 ${plan.created.length}건을 수신함에 넣었습니다`
           : plan.ackIds.length
@@ -348,12 +351,43 @@ export const useStore = create<State>((set, get) => {
       const plan = planImport(get().contests, items);
       try {
         await applyPlan(plan);
+        void enrichNotices(plan.created.map((c) => c.id));
         get().toast(`${plan.created.length}건 가져옴${plan.refreshed.length ? ` · ${plan.refreshed.length}건은 이미 있어 정보만 갱신` : ''}`);
       } catch (e) {
         get().toast((e as Error).message, 'error');
       }
     },
   };
+
+  /**
+   * 새로 들어온 공모전의 공고 원문 전체를 시트에서 한 건씩 보충 (가져오기를 느리게 하지 않으려고 뒤에서).
+   * 원문이 들어오면 분석 프롬프트가 미리 채워지고, "12.9(수) 16시까지" 같은 마감 시각도 읽음.
+   * 이미 사람이 적은 원문 · 고친 마감은 덮지 않음. 실패하면 조용히 넘어감(분석 창에서 직접 가져올 수 있음).
+   */
+  async function enrichNotices(ids: string[]) {
+    for (const id of ids.slice(0, 8)) {
+      const c = get().contests.find((x) => x.id === id);
+      if (!c?.alcon_id || c.notice_text.trim()) continue;
+      try {
+        const { item } = await sheetApi.item(c.alcon_id);
+        const text = noticeOf(item);
+        if (!text) continue;
+        const cur = get().contests.find((x) => x.id === id);
+        if (!cur || cur.notice_text.trim()) continue;
+        const patch: Partial<Contest> = { notice_text: text };
+        const end = cur.sheet?.endDate;
+        // 시각이 아직 '그날 23:59 가정'일 때만 공고에서 읽은 시각으로 바꿈 (사람이 고친 마감은 건드리지 않음)
+        if (end && !cur.deadline_time_known && cur.deadline_at === endOfDayKst(end)) {
+          const dl = deadlineFrom(end, text);
+          if (dl.guessed && dl.iso) patch.deadline_at = dl.iso;
+        }
+        get().update(id, patch);
+      } catch {
+        // 다음 기회에 — 분석 창의 [시트에서 공고 원문 가져오기]
+      }
+      await new Promise((r) => setTimeout(r, 700));
+    }
+  }
 
   async function applyPlan(plan: ReturnType<typeof planImport>) {
     if (!plan.ackIds.length) return;
