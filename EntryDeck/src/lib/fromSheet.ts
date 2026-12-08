@@ -1,7 +1,15 @@
 // 레이더 시트 항목 → 앱 공모전 (순수 함수)
 import type { Contest, RadarItem, SheetSnapshot } from '../types';
-import { endOfDayKst } from './dates';
+import { deadlineFrom } from './noticeDates';
 import { uid } from './util';
+
+/** 시트가 준 공고 글. 요약은 1,500자에서 잘려 오므로(끝이 …) 잘린 것은 원문으로 치지 않는다 */
+export function noticeOf(item: RadarItem): string {
+  const full = (item.fullText || '').trim();
+  if (full) return full;
+  const sum = (item.summary || '').trim();
+  return sum && !sum.endsWith('…') ? sum : '';
+}
 
 export function snapshotOf(item: RadarItem, fetchedAt = new Date().toISOString()): SheetSnapshot {
   return {
@@ -30,6 +38,8 @@ export function snapshotOf(item: RadarItem, fetchedAt = new Date().toISOString()
 export function contestFromSheet(item: RadarItem, now = new Date()): Contest {
   const at = now.toISOString();
   const sheet = snapshotOf(item, at);
+  const notice = noticeOf(item);
+  const dl = deadlineFrom(sheet.endDate, `${notice} ${item.summary || ''}`);
   return {
     id: uid(),
     title: sheet.title || `올콘 ${sheet.alconId}`,
@@ -41,8 +51,8 @@ export function contestFromSheet(item: RadarItem, now = new Date()): Contest {
     field: sheet.field,
     stage: 'inbox',
     outcome: null,
-    deadline_at: sheet.endDate ? endOfDayKst(sheet.endDate) : null,
-    deadline_time_known: false,
+    deadline_at: dl.iso,
+    deadline_time_known: false, // 읽은 시각도 '추정' — 사람이 확인하면 true
     announce_at: null,
     announce_method: '',
     announce_url: '',
@@ -54,7 +64,7 @@ export function contestFromSheet(item: RadarItem, now = new Date()): Contest {
     checklist: [],
     links: [],
     receipt: '',
-    notice_text: '',
+    notice_text: notice,
     analysis: null,
     sheet,
     status_changed_at: at,
@@ -71,6 +81,9 @@ export function contestFromSheet(item: RadarItem, now = new Date()): Contest {
  */
 export function refreshFromSheet(c: Contest, item: RadarItem, now = new Date()): Contest {
   const sheet = snapshotOf(item, now.toISOString());
+  if (c.sheet?.endAck) sheet.endAck = c.sheet.endAck; // 넘기기로 한 표시는 유지
+  const notice = noticeOf(item);
+  const dl = deadlineFrom(sheet.endDate, `${notice} ${item.summary || ''}`);
   return {
     ...c,
     sheet,
@@ -79,7 +92,8 @@ export function refreshFromSheet(c: Contest, item: RadarItem, now = new Date()):
     url: c.url || sheet.url,
     official_url: c.official_url || sheet.officialUrl,
     prize: c.prize || sheet.benefit,
-    deadline_at: c.deadline_at || (sheet.endDate ? endOfDayKst(sheet.endDate) : null),
+    deadline_at: c.deadline_at || dl.iso,
+    notice_text: c.notice_text || notice,
     updated_at: now.toISOString(),
   };
 }

@@ -46,6 +46,8 @@ export interface SheetSnapshot {
   url: string;
   officialUrl: string;
   memo: string;
+  /** 사용자가 '앱 마감일이 다른 건 알고 있음'이라고 넘긴 시트 마감일 */
+  endAck?: string;
   fetchedAt: string; // ISO
 }
 
@@ -121,6 +123,8 @@ export interface RadarItem {
   ai: { label: string; text: string };
   copyright: { labels: string[]; text: string };
   summary: string;
+  /** 시트가 상세를 직접 읽어 보낸 공고 원문 전체(없으면 summary만) */
+  fullText?: string;
   url: string;
   officialUrl: string;
   memo: string;

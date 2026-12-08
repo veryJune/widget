@@ -1,7 +1,7 @@
 import { describe, expect, it } from 'vitest';
 import { checklistCount, defaultChecklist } from '../src/lib/checklist';
 import { normalizeContest } from '../src/lib/contest';
-import { buildFollowup, buildKickoff, DEFAULT_OPTIONS, desktopLink, DESKTOP_LINK_LIMIT } from '../src/lib/kickoff';
+import { buildIdeas, buildKickoff, buildMoreIdeas, buildPlan, DEFAULT_OPTIONS, desktopLink, DESKTOP_LINK_LIMIT } from '../src/lib/kickoff';
 import { directSearchLinks, searchName } from '../src/lib/results';
 import { buildToday, flagsOf } from '../src/lib/today';
 import { contestFromSheet } from '../src/lib/fromSheet';
@@ -16,7 +16,7 @@ describe('체크리스트', () => {
     expect(items.some((t) => t.startsWith('AI 사용 표기 — 필수'))).toBe(true);
     expect(items.some((t) => t.includes('음원 · 폰트'))).toBe(true);
     expect(items.some((t) => t.includes('저작권 귀속'))).toBe(true);
-    expect(items[0]).toContain('23:59로 가정');
+    expect(items[0]).toContain('마감 시각 · 제출 방법 공고에서 확인');
   });
   it('AI 금지면 표기 대신 점검', () => {
     const c = contestFromSheet(radarItem({ ai: { label: '금지', text: '' }, field: '문학·학술', title: '수필 공모', keywords: [] }), NOW);
@@ -56,9 +56,11 @@ describe('기획 시작 프롬프트', () => {
     expect(p).toContain('공식 링크: https://forms.gle/x');
     expect(p).toContain('접수 마감: 12.16 (수) 23:59 KST (D-9)');
     expect(p).toContain('생성형 AI 규정: 필수 — 생성형 AI를 활용해 …');
-    expect(p).toContain('원문 확인 필요: 마감 시각(23:59로 가정), 주관');
+    expect(p).toContain('원문 확인 필요: 마감 시각(확인 필요), 주관');
     expect(p).toContain('- 2025 수상작: https://example.org/2025-winners');
-    expect(p).toContain('아이디어 10개');
+    expect(p).toContain('이번 답에서는 아이디어를 내지 마');
+    expect(p).toContain('## 브리프');
+    expect(p).not.toContain('사고 프레임');
     expect(p).toContain('1인으로 만든다');
     expect(p).not.toContain('{{');
   });
@@ -68,8 +70,22 @@ describe('기획 시작 프롬프트', () => {
     expect(p).not.toContain('확인할 조항');
     expect(p).toContain('찾지 못함');
   });
-  it('2차 프롬프트에 마감이 들어가고, 너무 길면 앱 열기 링크를 만들지 않음', () => {
-    expect(buildFollowup(c)).toContain('12.16 (수) 23:59 KST에서 거꾸로');
+  it('2차는 발산 전용 — 최소 10개, 분석 반복 금지, 번호로 수렴', () => {
+    const same = buildIdeas(c, DEFAULT_OPTIONS, 'same', NOW);
+    expect(same).toContain('최소 10개');
+    expect(same).toContain('분석을 다시 쓰지 마');
+    expect(same).toContain('번호만으로');
+    expect(same).not.toContain('<brief>');
+    // 개수를 10 아래로 낮춰도 10개로 보정
+    expect(buildIdeas(c, { ...DEFAULT_OPTIONS, ideaCount: 3 }, 'same', NOW)).toContain('최소 10개');
+    expect(buildIdeas(c, { ...DEFAULT_OPTIONS, ideaCount: 15 }, 'same', NOW)).toContain('최소 15개');
+    const fresh = buildIdeas(c, DEFAULT_OPTIONS, 'fresh', NOW);
+    expect(fresh).toContain('<brief>');
+    expect(fresh).toContain('공모전명: 서울 로컬브랜드 AI 숏폼 공모전');
+    expect(buildMoreIdeas(DEFAULT_OPTIONS)).toContain('10개 더');
+  });
+  it('3차 프롬프트에 마감이 들어가고, 너무 길면 앱 열기 링크를 만들지 않음', () => {
+    expect(buildPlan(c)).toContain('12.16 (수) 23:59 KST에서 거꾸로');
     expect(desktopLink('짧은 글')).toMatch(/^claude:\/\/claude\.ai\/new\?q=/);
     expect(desktopLink('가'.repeat(DESKTOP_LINK_LIMIT + 1))).toBeNull();
   });

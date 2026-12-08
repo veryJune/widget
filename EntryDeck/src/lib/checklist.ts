@@ -15,7 +15,7 @@ export function defaultChecklist(c: Contest): CheckItem[] {
   const s = c.sheet;
   const isVideo = VIDEO.test(`${c.title} ${c.field} ${s?.field || ''} ${s?.keywords.join(' ') || ''}`);
   const items: string[] = [];
-  items.push(c.deadline_time_known ? '마감 일시 · 제출 방법 다시 확인' : '마감 시각 · 제출 방법 공고에서 확인 (지금은 23:59로 가정)');
+  items.push(c.deadline_time_known ? '마감 일시 · 제출 방법 다시 확인' : '마감 시각 · 제출 방법 공고에서 확인');
   const a = c.analysis;
   if (a?.specs.length) for (const x of a.specs.slice(0, 8)) items.push(`규격 · ${x.item}: ${x.value}${x.required ? '' : ' (권장)'}`);
   else items.push(isVideo ? '규격 확인 — 길이 · 해상도 · 비율 · 파일 형식 · 용량' : '규격 확인 — 분량 · 형식 · 용량');

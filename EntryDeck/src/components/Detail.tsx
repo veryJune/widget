@@ -6,6 +6,7 @@ import { ddayOf, formatKst, fromLocalInput, kstDate, relative, toLocalInput } fr
 import { OUTCOME_LABEL, STAGES } from '../lib/stages';
 import { hostOf, safeUrl } from '../lib/util';
 import { useStore } from '../store';
+import { deadlineFrom } from '../lib/noticeDates';
 import { requestMove } from './MoveDialog';
 import { Checklist, ResultDue, ResultPlace } from './DetailSections';
 import { AnalysisView } from './AnalysisView';
@@ -149,7 +150,7 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
         <section className="space-y-3">
           <div className="flex items-end gap-3">
             <div className="flex-1">
-              <Field label="접수 마감" hint={c.deadline_at && !c.deadline_time_known ? '시각 확인 필요 (지금은 23:59)' : undefined}>
+              <Field label="접수 마감" hint={c.deadline_at && !c.deadline_time_known ? '시각 확인 필요 — 공고에서 읽은 추정값' : undefined}>
                 <input className={`${inputCls} num`} type="datetime-local" value={toLocalInput(c.deadline_at)} onChange={(e) => update(c.id, { deadline_at: fromLocalInput(e.target.value), deadline_time_known: true }, '마감 수정')} />
               </Field>
             </div>
@@ -157,9 +158,10 @@ function DetailBody({ c, onClose }: { c: Contest; onClose: () => void }) {
           </div>
           {c.deadline_at && !c.deadline_time_known && (
             <button type="button" onClick={() => update(c.id, { deadline_time_known: true }, '마감 시각 확인')} className="text-[12px] text-mute underline-offset-2 hover:text-lime hover:underline">
-              공고에서 23:59 마감이 맞는지 확인했어요
+              공고에서 마감 시각이 맞는지 확인했어요
             </button>
           )}
+          <SheetDeadlineChanged c={c} />
           <Field label="상금 · 혜택">
             <input className={inputCls} value={c.prize} onChange={(e) => update(c.id, { prize: e.target.value })} />
           </Field>
@@ -298,5 +300,33 @@ function AutoTitle({ value, onChange }: { value: string; onChange: (v: string) =
       onChange={(e) => onChange(e.target.value)}
       aria-label="공모전 이름"
     />
+  );
+}
+
+/** 시트의 마감일이 앱에 적어 둔 마감일과 다를 때 — 연장 · 정정을 조용히 놓치지 않도록 */
+function SheetDeadlineChanged({ c }: { c: Contest }) {
+  const update = useStore((s) => s.update);
+  const sheetEnd = c.sheet?.endDate;
+  if (!c.sheet || !sheetEnd || !c.deadline_at) return null;
+  if (formatKst(c.deadline_at, false) === formatKst(`${sheetEnd}T12:00:00+09:00`, false) || c.sheet.endAck === sheetEnd) return null;
+  const take = () => {
+    const dl = deadlineFrom(sheetEnd, `${c.notice_text} ${c.sheet?.summary || ''}`);
+    update(c.id, { deadline_at: dl.iso, deadline_time_known: false }, '시트 마감일로 바꿈');
+  };
+  const keep = () => update(c.id, { sheet: { ...c.sheet!, endAck: sheetEnd } }, '시트 마감일 차이 확인');
+  return (
+    <div className="rounded-lg border border-amber/40 bg-amber/10 px-3 py-2.5 text-[12.5px]">
+      <p className="text-amber">
+        시트의 마감일은 <b className="num">{formatKst(`${sheetEnd}T12:00:00+09:00`, false)}</b>인데 앱에는 <b className="num">{formatKst(c.deadline_at, false)}</b>로 되어 있어요. 연장 · 정정이 있었는지 공고를 확인하세요.
+      </p>
+      <div className="mt-2 flex gap-2">
+        <Button size="sm" variant="ghost" onClick={take}>
+          시트 값으로 바꾸기
+        </Button>
+        <Button size="sm" variant="ghost" onClick={keep}>
+          지금 값이 맞아요
+        </Button>
+      </div>
+    </div>
   );
 }
